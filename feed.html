@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SSBfarm 飼料訂料與記錄</title>
+<meta name="description" content="SSBfarm 各場飼料訂料、自動加藥與進貨記錄">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="feed.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="header-inner">
+    <img class="logo" src="logo.svg" alt="SSBfarm 標誌" width="40" height="40">
+    <div class="header-title">
+      <strong>SSBfarm</strong>
+      <span>飼料訂料與記錄</span>
+    </div>
+    <a class="header-link" href="index.html">畜牧器具訂購</a>
+  </div>
+</header>
+
+<div id="feedBanner" class="banner" hidden></div>
+
+<main class="feed-main">
+  <section class="panel">
+    <h2>訂料輸入</h2>
+    <p class="hint">打一次資料，自動生成訂貨單；傳給飼料廠後按「存入飼料進貨記錄」，不用再複製到 Excel。</p>
+    <div class="form-grid">
+      <label>場別（客戶名稱）
+        <select id="farmSelect"></select>
+      </label>
+      <label>飼料廠
+        <select id="vendorSelect">
+          <option>旭順</option><option>久毅</option>
+          <option>新農科</option><option>國興</option>
+        </select>
+      </label>
+      <label>訂購日期
+        <input id="orderDate" type="date">
+      </label>
+      <label>到貨日期
+        <input id="deliveryDate" type="date">
+      </label>
+      <label>批次（四碼，例如 1225）
+        <input id="batchInput" type="text" inputmode="numeric" maxlength="4" placeholder="1225">
+      </label>
+      <label>日齡（自動：到貨日期－批次＋28）
+        <input id="ageInput" type="text" readonly placeholder="填批次與到貨日期後自動算">
+      </label>
+      <label>現場人員1
+        <input id="staff1" type="text" maxlength="30">
+      </label>
+      <label>連絡電話1
+        <input id="phone1" type="tel" maxlength="20">
+      </label>
+      <label>現場人員2
+        <input id="staff2" type="text" maxlength="30">
+      </label>
+      <label>連絡電話2
+        <input id="phone2" type="tel" maxlength="20">
+      </label>
+      <label>加藥模式（新農科／國興）
+        <select id="medMode">
+          <option value="auto">自動（依日齡／料別跳加藥）</option>
+          <option value="manual">手動（自己填加藥明細）</option>
+        </select>
+      </label>
+      <label>加藥週（母前／母後料用）
+        <select id="medWeek">
+          <option value="">—</option>
+          <option>第一週</option><option>第二週</option>
+          <option>第三週</option><option>第四週</option>
+        </select>
+      </label>
+    </div>
+
+    <h3>飼料明細（每一種料一列）</h3>
+    <div id="feedLines"></div>
+    <button id="addLineButton" class="secondary-button" type="button">＋ 新增一種料</button>
+
+    <div id="manualMeds" hidden>
+      <h3>加藥明細（手動模式）</h3>
+      <div class="form-grid">
+        <label>公司加（藥名 數量，一行一項）
+          <textarea id="manualCompany" rows="4" placeholder="百鮮明 1"></textarea>
+        </label>
+        <label>自備加（藥名 數量，一行一項）
+          <textarea id="manualSelf" rows="4" placeholder="三百旺 1.5"></textarea>
+        </label>
+      </div>
+    </div>
+
+    <p id="formError" class="error" role="alert" hidden></p>
+    <div class="action-row">
+      <button id="previewButton" class="secondary-button" type="button">預覽訂貨單</button>
+      <button id="printButton" class="secondary-button" type="button">列印／存 PDF</button>
+      <button id="saveButton" class="primary-button" type="button">存入飼料進貨記錄</button>
+    </div>
+    <p id="saveResult" class="hint" role="status"></p>
+  </section>
+
+  <section class="panel" id="previewPanel">
+    <h2 class="no-print">訂貨單預覽</h2>
+    <div id="orderPreview" class="order-preview"></div>
+  </section>
+
+  <section class="panel no-print">
+    <h2>管理：進貨記錄與月別彙總</h2>
+    <form id="adminLoginForm">
+      <label>管理者密碼（與器具訂購管理相同）
+        <input id="adminPassword" type="password" autocomplete="current-password">
+      </label>
+      <p id="adminLoginError" class="error" role="alert" hidden></p>
+      <button class="primary-button" type="submit">登入管理</button>
+    </form>
+    <div id="adminPanel" hidden>
+      <div class="form-grid">
+        <label>月份
+          <input id="adminMonth" type="month">
+        </label>
+        <label>場別
+          <select id="adminFarm"><option value="">全部場別</option></select>
+        </label>
+        <label>舍別
+          <select id="adminBarn">
+            <option value="">全部舍別</option>
+            <option>保育舍</option><option>肉豬舍</option>
+            <option>母豬舍</option><option>分娩舍</option>
+            <option>配種舍</option><option>其他舍別</option>
+          </select>
+        </label>
+      </div>
+      <button id="loadRecordsButton" class="secondary-button" type="button">載入記錄</button>
+      <div id="feedSummary"></div>
+      <div id="feedRecordsList"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="config.js"></script>
+<script src="feed-meds.js"></script>
+<script src="feed.js"></script>
+</body>
+</html>
