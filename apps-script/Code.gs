@@ -32,6 +32,7 @@ function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) || '';
     if (action === 'catalog') return jsonOutput_(getCatalog_());
+    if (action === 'feedMeds') return jsonOutput_(feedMeds_());
     if (action === 'ping') return jsonOutput_({ ok: true, message: 'SSBfarm API 正常' });
     return jsonOutput_({ ok: false, error: '未知的 action：' + action });
   } catch (err) {
@@ -53,6 +54,7 @@ function doPost(e) {
       case 'markAllSent': requireAdmin_(body.token); return jsonOutput_(markAllSent_(body));
       case 'updateSettings': requireAdmin_(body.token); return jsonOutput_(updateSettings_(body));
       case 'saveFeedOrder': return jsonOutput_(saveFeedOrder_(body));
+      case 'feedMeds': return jsonOutput_(feedMeds_());
       case 'feedRecords': requireAdmin_(body.token); return jsonOutput_(feedRecords_(body));
       case 'feedSummary': requireAdmin_(body.token); return jsonOutput_(feedSummary_(body));
       case 'updateFeedRecord': requireAdmin_(body.token); return jsonOutput_(updateFeedRecord_(body));
@@ -606,6 +608,7 @@ function withLock_(fn) {
 var SHEET_FEED_RECORDS = '飼料進貨記錄';
 var SHEET_FEED_STOCK = '每月盤點';
 var SHEET_FEED_SUMMARY = '月別彙總';
+var SHEET_FEED_MEDS = '加藥對照表';
 var FEED_HEADERS = ['訂購日期', '到貨日期', '場別', '舍別', '階段', '飼料廠', '批次', '日齡',
   '品名/料別', '規格', '訂購數量(T)', '進貨kg', '金額(元)', '單價(元/kg)',
   '加藥內容(公司加/自備加摘要)', '注意事項/下桶位置', '發票/送貨單號', '現場人員',
@@ -614,6 +617,9 @@ var FEED_STOCK_HEADERS = ['月份', '場別', '舍別', '階段', '首月期初k
   '期初庫存kg', '期初庫存金額', '本月進貨kg', '本月進貨金額', '期末盤點kg', '本月耗用kg',
   '加權平均單價(元/kg)', '本月耗用金額', '期末庫存金額', '盤點人', '盤點日期', '備註'];
 var FEED_SUMMARY_HEADERS = ['月份', '場別', '舍別', '階段', '進貨kg', '進貨金額', '備註'];
+// 加藥對照表欄位與網站 feed-meds.js 完全對應，施慧情可直接在試算表改藥名/劑量/日齡/分類。
+var FEED_MED_HEADERS = ['適用', '日齡起', '日齡訖', '料別', '加藥週', '飼料廠',
+  '廠商藥名', '劑量', '加藥分類'];
 
 function feedSpreadsheet_() {
   var id = PropertiesService.getScriptProperties().getProperty('FEED_SPREADSHEET_ID');
@@ -626,20 +632,22 @@ function feedSpreadsheet_() {
 
 /**
  * 飼料模組第一次使用執行一次（可重複執行，不會刪資料）：
- * 建立「飼料進貨記錄」「每月盤點」「月別彙總」分頁與表頭。
+ * 建立「飼料進貨記錄」「每月盤點」「月別彙總」「加藥對照表」分頁與表頭。
+ * 加藥對照表只建表頭（不覆蓋既有資料）；360 列現行加藥資料由管理者貼入。
  */
 function setupFeed() {
   var ss = feedSpreadsheet_();
   [[SHEET_FEED_RECORDS, FEED_HEADERS],
    [SHEET_FEED_STOCK, FEED_STOCK_HEADERS],
-   [SHEET_FEED_SUMMARY, FEED_SUMMARY_HEADERS]].forEach(function (pair) {
+   [SHEET_FEED_SUMMARY, FEED_SUMMARY_HEADERS],
+   [SHEET_FEED_MEDS, FEED_MED_HEADERS]].forEach(function (pair) {
     var sheet = ss.getSheetByName(pair[0]) || ss.insertSheet(pair[0]);
     if (sheet.getLastRow() === 0) {
       sheet.getRange(1, 1, 1, pair[1].length).setValues([pair[1]]);
       sheet.setFrozenRows(1);
     }
   });
-  return 'setupFeed 完成：飼料進貨記錄、每月盤點、月別彙總分頁已就緒。';
+  return 'setupFeed 完成：飼料進貨記錄、每月盤點、月別彙總、加藥對照表分頁已就緒。';
 }
 
 function feedSheet_() {
@@ -772,3 +780,54 @@ function updateFeedRecord_(body) {
   });
 }
 
+
+/**
+ * 讀取「加藥對照表」給網站自動加藥用（公開讀取，不需登入）。
+ * 分頁不存在或沒有資料列時回傳空陣列，網站會自動改用內建 feed-meds.js。
+ * 欄位以表頭名稱對應，欄位順序被調整也能讀；表頭請勿改名。
+ */
+function feedMeds_() {
+  try {
+    var sheet = feedSpreadsheet_().getSheetByName(SHEET_FEED_MEDS);
+    if (!sheet || sheet.getLastRow() < 2) return { ok: true, meds: [] };
+    var values = sheet.getDataRange().getValues();
+    var header = values[0].map(function (h) { return String(h || '').trim(); });
+    var idx = {};
+    FEED_MED_HEADERS.forEach(function (name) { idx[name] = header.indexOf(name); });
+    if (idx['適用'] === -1 || idx['飼料廠'] === -1 || idx['廠商藥名'] === -1) {
+      return { ok: true, meds: [] };
+    }
+    function text(v, name) {
+      var i = idx[name];
+      return i === -1 ? '' : String(v[i] == null ? '' : v[i]).trim();
+    }
+    function num(v, name) {
+      var t = text(v, name);
+      if (t === '') return null;
+      var n = Number(t);
+      return isNaN(n) ? null : n;
+    }
+    var meds = [];
+    for (var i = 1; i < values.length; i++) {
+      var v = values[i];
+      var name = text(v, '廠商藥名'), vendor = text(v, '飼料廠');
+      if (!name || !vendor) continue; // 空白列跳過
+      var dose = num(v, '劑量');
+      meds.push({
+        apply: text(v, '適用'),
+        ageFrom: num(v, '日齡起'),
+        ageTo: num(v, '日齡訖'),
+        feed: text(v, '料別'),
+        week: text(v, '加藥週'),
+        vendor: vendor,
+        name: name,
+        dose: dose === null ? '' : dose,
+        kind: text(v, '加藥分類')
+      });
+    }
+    return { ok: true, meds: meds };
+  } catch (err) {
+    // 試算表未設定等情況不擋訂料：回空陣列讓網站用內建加藥表
+    return { ok: true, meds: [] };
+  }
+}
