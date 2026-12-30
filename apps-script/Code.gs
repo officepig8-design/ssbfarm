@@ -1,0 +1,587 @@
+/**
+ * SSBfarm 畜牧器具訂購 — Google Apps Script 後端
+ *
+ * 部署方式（詳見 repo 的 README.md）：
+ * 1. 開啟 Google Sheet「畜牧器具訂購管理」→ 擴充功能 → Apps Script
+ * 2. 把這支檔案的內容全部貼上（取代原本的 Code.gs）
+ * 3. 左側「專案設定」→「指令碼屬性」新增：
+ *      ADMIN_PASSWORD = 你自己設定的管理者密碼（不要寫在程式碼裡）
+ *      TOKEN_SECRET   = 一串很長的隨機文字（管理者登入 token 簽章用）
+ * 4. 回到編輯器，執行一次 setup() 並完成授權
+ * 5. 部署 → 新增部署作業 → 網頁應用程式
+ *      執行身分：我（擁有者）／誰可以存取：任何人
+ * 6. 複製產生的 /exec 網址，貼到網站 config.js 的 API_URL
+ */
+
+// 正式試算表 ID。先用測試副本練習時，改成測試副本的 ID，測完再改回來。
+var SPREADSHEET_ID = '1bega0VarFUqSCcSc6TV2zW8FM8g7EUOrY_6_nQp_AVo';
+
+var SHEET_PRODUCTS = '商品清單';
+var SHEET_ORDERS = '訂單明細';
+var SHEET_FARMS = '場別';
+var SHEET_SETTINGS = '設定';
+
+var STATUS_PENDING = '待彙總';
+var STATUS_SENT = '已傳廠商';
+var STATUS_CANCELLED = '已取消';
+var TOKEN_HEADER = '訂單存取碼'; // 訂單明細第 N 欄，由 setup() 自動加上
+
+// ---------- 入口 ----------
+
+function doGet(e) {
+  try {
+    var action = (e && e.parameter && e.parameter.action) || '';
+    if (action === 'catalog') return jsonOutput_(getCatalog_());
+    if (action === 'ping') return jsonOutput_({ ok: true, message: 'SSBfarm API 正常' });
+    return jsonOutput_({ ok: false, error: '未知的 action：' + action });
+  } catch (err) {
+    return jsonOutput_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function doPost(e) {
+  try {
+    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var action = body.action || '';
+    switch (action) {
+      case 'submitOrder': return jsonOutput_(submitOrder_(body));
+      case 'myOrders': return jsonOutput_(myOrders_(body));
+      case 'cancelOrder': return jsonOutput_(cancelOrder_(body));
+      case 'adminLogin': return jsonOutput_(adminLogin_(body));
+      case 'adminOrders': requireAdmin_(body.token); return jsonOutput_(adminOrders_(body));
+      case 'setOrderStatus': requireAdmin_(body.token); return jsonOutput_(setOrderStatus_(body));
+      case 'markAllSent': requireAdmin_(body.token); return jsonOutput_(markAllSent_(body));
+      case 'updateSettings': requireAdmin_(body.token); return jsonOutput_(updateSettings_(body));
+      default: return jsonOutput_({ ok: false, error: '未知的 action：' + action });
+    }
+  } catch (err) {
+    return jsonOutput_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+function jsonOutput_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * 第一次部署時執行一次（可重複執行，不會刪資料）：
+ * - 建立「設定」分頁並填入預設訂購設定
+ * - 在「訂單明細」加上「訂單存取碼」欄（N 欄）
+ */
+function setup() {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  [SHEET_PRODUCTS, SHEET_ORDERS, SHEET_FARMS].forEach(function (name) {
+    if (!ss.getSheetByName(name)) throw new Error('找不到分頁「' + name + '」，請確認 SPREADSHEET_ID 是否正確');
+  });
+
+  var settingsSheet = ss.getSheetByName(SHEET_SETTINGS);
+  if (!settingsSheet) {
+    settingsSheet = ss.insertSheet(SHEET_SETTINGS);
+    settingsSheet.getRange(1, 1, 1, 2).setValues([['設定項目', '設定值']]);
+  }
+  var defaults = {
+    orderingMonth: Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM'),
+    deadline: '',
+    isOpen: 'TRUE',
+    announcement: ''
+  };
+  var existing = readSettings_();
+  Object.keys(defaults).forEach(function (key) {
+    if (existing[key] === undefined) {
+      settingsSheet.appendRow([key, defaults[key]]);
+    }
+  });
+
+  ensureTokenColumn_();
+
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('TOKEN_SECRET')) {
+    props.setProperty('TOKEN_SECRET', Utilities.getUuid() + Utilities.getUuid());
+  }
+  return 'setup 完成：設定分頁與訂單存取碼欄位已就緒。';
+}
+
+// ---------- 商品 / 場別 / 設定 ----------
+
+function getCatalog_() {
+  return {
+    ok: true,
+    products: readProducts_().filter(function (p) { return p.active; }),
+    farms: readFarms_().filter(function (f) { return f.active; }),
+    settings: publicSettings_()
+  };
+}
+
+function readProducts_() {
+  return readTable_(SHEET_PRODUCTS).map(function (row) {
+    var status = String(row['上架狀態'] || '').trim();
+    return {
+      code: String(row['商品編號'] || '').trim(),
+      shortName: String(row['貨品名稱(簡)'] || '').trim(),
+      vendorName: String(row['貨品名稱(廠商正式名稱)'] || '').trim(),
+      unit: String(row['單位(基)'] || '').trim(),
+      minimum: String(row['最低購買量'] || '').trim(),
+      category: String(row['分類'] || '').trim() || '其他',
+      note: String(row['備註'] || '').trim(),
+      photoUrl: String(row['照片連結'] || '').trim(),
+      active: ['下架', '停用', '否', 'FALSE', 'false'].indexOf(status) === -1
+    };
+  }).filter(function (p) { return p.code && p.shortName; });
+}
+
+function readFarms_() {
+  return readTable_(SHEET_FARMS).map(function (row, i) {
+    var status = String(row['狀態'] || row['上架狀態'] || row['啟用狀態'] || '').trim();
+    return {
+      code: String(row['場別編號'] || row['編號'] || ('F' + ('0' + (i + 1)).slice(-2))).trim(),
+      name: String(row['場別名稱'] || row['場別'] || row['名稱'] || '').trim(),
+      active: ['停用', '下架', '否', 'FALSE', 'false'].indexOf(status) === -1
+    };
+  }).filter(function (f) { return f.name; });
+}
+
+function readSettings_() {
+  var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_SETTINGS);
+  var result = {};
+  if (!sheet || sheet.getLastRow() < 2) return result;
+  var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+  values.forEach(function (row) {
+    var key = String(row[0] || '').trim();
+    if (key) result[key] = row[1];
+  });
+  return result;
+}
+
+function publicSettings_() {
+  var raw = readSettings_();
+  return {
+    orderingMonth: String(raw.orderingMonth || Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM')),
+    deadline: String(raw.deadline || ''),
+    isOpen: String(raw.isOpen).toUpperCase() !== 'FALSE',
+    announcement: String(raw.announcement || '')
+  };
+}
+
+function updateSettings_(body) {
+  var input = body.settings || {};
+  var month = String(input.orderingMonth || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('訂購月份格式錯誤（應為 YYYY-MM）');
+  var values = {
+    orderingMonth: month,
+    deadline: cleanText_(input.deadline, 100),
+    isOpen: input.isOpen ? 'TRUE' : 'FALSE',
+    announcement: cleanText_(input.announcement, 200)
+  };
+  var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_SETTINGS);
+  if (!sheet) { setup(); sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_SETTINGS); }
+  var lastRow = Math.max(sheet.getLastRow(), 1);
+  var keys = sheet.getRange(1, 1, lastRow, 1).getValues().map(function (r) { return String(r[0]).trim(); });
+  Object.keys(values).forEach(function (key) {
+    var idx = keys.indexOf(key);
+    if (idx === -1) sheet.appendRow([key, values[key]]);
+    else sheet.getRange(idx + 1, 2).setValue(values[key]);
+  });
+  return { ok: true, settings: publicSettings_() };
+}
+
+// ---------- 訂單 ----------
+
+function submitOrder_(body) {
+  return withLock_(function () {
+    var settings = publicSettings_();
+    if (!settings.isOpen) throw new Error('目前暫停接單');
+
+    var farm = cleanText_(body.farm, 50);
+    var orderer = cleanText_(body.orderer, 30);
+    var note = cleanText_(body.note, 200);
+    if (!farm) throw new Error('請選擇場別');
+    if (!orderer) throw new Error('請填訂購人姓名');
+    if (readFarms_().filter(function (f) { return f.active; })
+        .every(function (f) { return f.name !== farm; })) {
+      throw new Error('場別不在清單中：' + farm);
+    }
+
+    var items = body.items;
+    if (!Array.isArray(items) || items.length === 0) throw new Error('購物車是空的');
+    if (items.length > 100) throw new Error('單筆訂單品項太多，請分批送出');
+
+    var productMap = {};
+    readProducts_().forEach(function (p) { productMap[p.code] = p; });
+
+    var validated = items.map(function (item) {
+      var product = productMap[String(item.code || '').trim()];
+      if (!product || !product.active) throw new Error('商品不存在或已下架：' + item.code);
+      var qty = Number(item.qty);
+      var unit = String(item.unit || '').trim();
+      if (!isFinite(qty) || qty <= 0 || qty > 99999) throw new Error('「' + product.shortName + '」數量不正確');
+      var allowed = parseUnitOptions_(product).map(function (o) { return o.unit; });
+      if (allowed.indexOf(unit) === -1) throw new Error('「' + product.shortName + '」不能用「' + unit + '」訂購');
+      var error = validateItem_(product, qty, unit);
+      if (error) throw new Error(error);
+      return { product: product, qty: qty, unit: unit, converted: convertedQty_(product, qty, unit) };
+    });
+
+    ensureTokenColumn_();
+    var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_ORDERS);
+    var orderNo = generateOrderNo_(sheet);
+    var token = Utilities.getUuid() + '-' + Utilities.getUuid();
+    var now = new Date();
+    var month = settings.orderingMonth;
+
+    var rows = validated.map(function (v) {
+      return [
+        orderNo, month, now, farm, orderer,
+        v.product.code, v.product.shortName, v.product.vendorName,
+        v.qty, v.unit, v.converted === null ? '' : v.converted,
+        STATUS_PENDING, note, token
+      ];
+    });
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+
+    return {
+      ok: true,
+      token: token,
+      order: {
+        orderNo: orderNo, month: month, submittedAt: now.toISOString(),
+        farm: farm, orderer: orderer, note: note, status: STATUS_PENDING,
+        items: validated.map(function (v) {
+          return {
+            code: v.product.code, shortName: v.product.shortName, vendorName: v.product.vendorName,
+            qty: v.qty, unit: v.unit, convertedQty: v.converted
+          };
+        })
+      }
+    };
+  });
+}
+
+function myOrders_(body) {
+  var tokens = Array.isArray(body.tokens) ? body.tokens.slice(0, 100).map(String) : [];
+  if (tokens.length === 0) return { ok: true, orders: [] };
+  var orders = groupOrders_(readOrderRows_().filter(function (row) {
+    return tokens.indexOf(row.token) !== -1;
+  }));
+  return { ok: true, orders: orders };
+}
+
+function cancelOrder_(body) {
+  return withLock_(function () {
+    var orderNo = String(body.orderNo || '').trim();
+    var token = String(body.token || '').trim();
+    var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_ORDERS);
+    var values = sheet.getDataRange().getValues();
+    var matched = [];
+    for (var i = 1; i < values.length; i++) {
+      if (String(values[i][0]) === orderNo && String(values[i][13] || '') === token) matched.push(i + 1);
+    }
+    if (matched.length === 0) throw new Error('找不到這筆訂單，或存取碼不正確');
+    var status = String(values[matched[0] - 1][11] || '');
+    if (status !== STATUS_PENDING) throw new Error('這筆訂單目前是「' + status + '」，不能取消，請聯絡管理者');
+    matched.forEach(function (rowNum) { sheet.getRange(rowNum, 12).setValue(STATUS_CANCELLED); });
+    return { ok: true };
+  });
+}
+
+function adminOrders_(body) {
+  var month = String(body.month || '').trim();
+  var rows = readOrderRows_().filter(function (row) { return !month || row.month === month; });
+  return { ok: true, orders: groupOrders_(rows) };
+}
+
+function setOrderStatus_(body) {
+  return withLock_(function () {
+    var orderNo = String(body.orderNo || '').trim();
+    var status = String(body.status || '').trim();
+    if ([STATUS_PENDING, STATUS_SENT, STATUS_CANCELLED].indexOf(status) === -1) {
+      throw new Error('訂單狀態不正確：' + status);
+    }
+    var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_ORDERS);
+    var values = sheet.getDataRange().getValues();
+    var count = 0;
+    for (var i = 1; i < values.length; i++) {
+      if (String(values[i][0]) === orderNo) {
+        sheet.getRange(i + 1, 12).setValue(status);
+        count++;
+      }
+    }
+    if (count === 0) throw new Error('找不到訂單：' + orderNo);
+    return { ok: true, updatedRows: count };
+  });
+}
+
+function markAllSent_(body) {
+  return withLock_(function () {
+    var month = String(body.month || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(month)) throw new Error('月份格式錯誤（應為 YYYY-MM）');
+    var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_ORDERS);
+    var values = sheet.getDataRange().getValues();
+    var orderNos = {};
+    for (var i = 1; i < values.length; i++) {
+      if (String(values[i][1]) === month && String(values[i][11]) === STATUS_PENDING) {
+        sheet.getRange(i + 1, 12).setValue(STATUS_SENT);
+        orderNos[String(values[i][0])] = true;
+      }
+    }
+    return { ok: true, updatedOrders: Object.keys(orderNos).length };
+  });
+}
+
+function readOrderRows_() {
+  var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_ORDERS);
+  var values = sheet.getDataRange().getValues();
+  var rows = [];
+  for (var i = 1; i < values.length; i++) {
+    var v = values[i];
+    if (!String(v[0] || '').trim()) continue;
+    rows.push({
+      orderNo: String(v[0]).trim(),
+      month: String(v[1] || '').trim(),
+      submittedAt: v[2] instanceof Date ? v[2].toISOString() : String(v[2] || ''),
+      farm: String(v[3] || '').trim(),
+      orderer: String(v[4] || '').trim(),
+      code: String(v[5] || '').trim(),
+      shortName: String(v[6] || '').trim(),
+      vendorName: String(v[7] || '').trim(),
+      qty: Number(v[8]) || 0,
+      unit: String(v[9] || '').trim(),
+      convertedQty: v[10] === '' || v[10] === null ? null : Number(v[10]),
+      status: String(v[11] || '').trim() || STATUS_PENDING,
+      note: String(v[12] || '').trim(),
+      token: String(v[13] || '').trim()
+    });
+  }
+  return rows;
+}
+
+function groupOrders_(rows) {
+  var map = {};
+  var order = [];
+  rows.forEach(function (row) {
+    if (!map[row.orderNo]) {
+      map[row.orderNo] = {
+        orderNo: row.orderNo, month: row.month, submittedAt: row.submittedAt,
+        farm: row.farm, orderer: row.orderer, note: row.note, status: row.status, items: []
+      };
+      order.push(map[row.orderNo]);
+    }
+    if (!map[row.orderNo].note && row.note) map[row.orderNo].note = row.note;
+    map[row.orderNo].items.push({
+      code: row.code, shortName: row.shortName, vendorName: row.vendorName,
+      qty: row.qty, unit: row.unit, convertedQty: row.convertedQty
+    });
+  });
+  return order.reverse(); // 新的在前
+}
+
+function generateOrderNo_(sheet) {
+  var prefix = Utilities.formatDate(new Date(), 'Asia/Taipei', 'MMdd') + '-';
+  var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  var existing = {};
+  var values = sheet.getDataRange().getValues();
+  for (var i = 1; i < values.length; i++) existing[String(values[i][0])] = true;
+  for (var attempt = 0; attempt < 50; attempt++) {
+    var suffix = '';
+    for (var j = 0; j < 4; j++) suffix += chars.charAt(Math.floor(Math.random() * chars.length));
+    if (!existing[prefix + suffix]) return prefix + suffix;
+  }
+  return prefix + Utilities.getUuid().slice(0, 6).toUpperCase();
+}
+
+function ensureTokenColumn_() {
+  var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_ORDERS);
+  var header = sheet.getRange(1, 14).getValue();
+  if (String(header || '').trim() !== TOKEN_HEADER) {
+    sheet.getRange(1, 14).setValue(TOKEN_HEADER);
+  }
+}
+
+// ---------- 管理者登入 ----------
+
+function scriptProperty_(key) {
+  var value = PropertiesService.getScriptProperties().getProperty(key);
+  if (!value) {
+    throw new Error('後端尚未設定完成：請在 Apps Script「專案設定 → 指令碼屬性」新增 ' + key + '（步驟見 README）');
+  }
+  return value;
+}
+
+function adminLogin_(body) {
+  var expected = scriptProperty_('ADMIN_PASSWORD');
+  scriptProperty_('TOKEN_SECRET'); // 先確認兩把鑰匙都設好
+  var password = String(body.password || '');
+  if (!password || password !== expected) {
+    Utilities.sleep(1000); // 放慢猜密碼的速度
+    throw new Error('管理者密碼不正確');
+  }
+  return { ok: true, token: issueAdminToken_() };
+}
+
+function issueAdminToken_() {
+  var secret = scriptProperty_('TOKEN_SECRET');
+  var payload = Utilities.base64EncodeWebSafe(JSON.stringify({
+    role: 'admin',
+    exp: Date.now() + 12 * 60 * 60 * 1000 // 12 小時
+  }));
+  var signature = Utilities.base64EncodeWebSafe(
+    Utilities.computeHmacSha256Signature(payload, secret));
+  return payload + '.' + signature;
+}
+
+function requireAdmin_(token) {
+  var secret = scriptProperty_('TOKEN_SECRET');
+  var parts = String(token || '').split('.');
+  if (parts.length !== 2) throw new Error('請先登入管理頁');
+  var expected = Utilities.base64EncodeWebSafe(
+    Utilities.computeHmacSha256Signature(parts[0], secret));
+  if (parts[1] !== expected) throw new Error('登入已失效，請重新登入管理頁');
+  var payload;
+  try {
+    payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString());
+  } catch (err) {
+    throw new Error('登入已失效，請重新登入管理頁');
+  }
+  if (!payload.exp || payload.exp < Date.now()) throw new Error('登入已過期，請重新登入管理頁');
+}
+
+// ---------- 單位與最低購買量（與前台 app.js 同步邏輯） ----------
+
+function baseUnitOf_(product) {
+  return String(product.unit || '').trim() || '個';
+}
+
+function normalizeUnit_(unit) {
+  var u = String(unit || '').trim();
+  if (u === '顆') return '個';
+  if (u.toUpperCase() === 'KG') return '公斤';
+  return u;
+}
+
+function parseUnitOptions_(product) {
+  var base = baseUnitOf_(product);
+  var vendor = String(product.vendorName || '');
+  var found = {}; // unit -> factor|null
+  var order = [];
+
+  function add(unit, numeratorQty, numeratorUnit) {
+    unit = String(unit || '').trim();
+    if (!unit || unit === base) return;
+    var factor = null;
+    if (numeratorQty !== null && numeratorQty !== undefined &&
+        normalizeUnit_(numeratorUnit) === normalizeUnit_(base)) {
+      factor = Number(numeratorQty);
+    }
+    if (!(unit in found)) { found[unit] = factor; order.push(unit); }
+    else if (found[unit] === null && factor !== null) found[unit] = factor;
+  }
+
+  var m;
+  var reSlash = /(\d+(?:\.\d+)?)\s*(支|個|顆|瓶|片|盒|小盒|包|大包|小包|捆|串|組|雙|公斤|KG|kg)\s*\/\s*(箱|大包|小包|包|串|組|盒|簍|捆)/g;
+  while ((m = reSlash.exec(vendor)) !== null) add(m[3], m[1], m[2]);
+
+  var reOne = /(\d+(?:\.\d+)?)\s*(支|個|顆|瓶|片)\s*1\s*(串|包|組|小盒|盒)/g;
+  while ((m = reOne.exec(vendor)) !== null) add(m[3] === '小盒' ? '盒' : m[3], m[1], m[2]);
+
+  var rePerBox = /每盒\s*(\d+(?:\.\d+)?)\s*(支|片|個|顆)/g;
+  while ((m = rePerBox.exec(vendor)) !== null) add('盒', m[1], m[2]);
+
+  var reBareBox = /(\d+(?:\.\d+)?)\s*\/\s*箱/g;
+  while ((m = reBareBox.exec(vendor)) !== null) {
+    if (!('箱' in found)) { found['箱'] = Number(m[1]); order.push('箱'); }
+  }
+
+  var minimum = String(product.minimum || '');
+  var minUnit = minimum.match(/(?:訂購)?\s*\d+\s*(箱|大包|小包|包|串|組|捆)/);
+  if (minUnit && minUnit[1] !== base && !(minUnit[1] in found)) {
+    var paren = minimum.match(/\((\d+(?:\.\d+)?)\s*(支|個|顆|瓶|片)\)/);
+    add(minUnit[1], paren ? paren[1] : null, paren ? paren[2] : null);
+  }
+
+  var options = [{ unit: base, factor: 1, isBase: true }];
+  order.forEach(function (unit) {
+    options.push({ unit: unit, factor: found[unit], isBase: false });
+  });
+  return options;
+}
+
+function parseMinimum_(product) {
+  var text = String(product.minimum || '').trim();
+  var base = baseUnitOf_(product);
+  var result = { text: text, minBaseQty: null, mustUnit: null };
+  if (!text) return result;
+
+  var paren = text.match(/\((\d+(?:\.\d+)?)\s*(支|個|顆|瓶|片)\)/);
+  if (paren && normalizeUnit_(paren[2]) === normalizeUnit_(base)) {
+    result.minBaseQty = Number(paren[1]);
+    return result;
+  }
+
+  var plain = text.match(/^(\d+(?:\.\d+)?)\s*(\S+)$/);
+  if (plain && normalizeUnit_(plain[2]) === normalizeUnit_(base)) {
+    result.minBaseQty = Number(plain[1]);
+    return result;
+  }
+
+  var pack = text.match(/(?:訂購)?\s*(\d+(?:\.\d+)?)\s*(箱|大包|小包|包|串|組|捆)/);
+  if (pack) {
+    var qty = Number(pack[1]);
+    var unit = pack[2];
+    var option = null;
+    parseUnitOptions_(product).forEach(function (o) { if (o.unit === unit) option = o; });
+    if (option && option.factor !== null) result.minBaseQty = qty * option.factor;
+    else if (unit === '箱') result.mustUnit = '箱';
+  }
+  return result;
+}
+
+function validateItem_(product, qty, unit) {
+  var name = product.shortName || product.code;
+  if (!(Number(qty) > 0)) return '「' + name + '」數量要大於 0';
+  var decimalOk = unit === '公斤' || unit === '尺';
+  if (!decimalOk && Math.floor(Number(qty)) !== Number(qty)) return '「' + name + '」數量請填整數';
+  var min = parseMinimum_(product);
+  if (min.mustUnit && unit !== min.mustUnit) {
+    return '「' + name + '」最低購買量是「' + min.text + '」，請改選「' + min.mustUnit + '」訂購';
+  }
+  if (unit === baseUnitOf_(product) && min.minBaseQty !== null && Number(qty) < min.minBaseQty) {
+    return '「' + name + '」最低購買量是「' + min.text + '」，用「' + unit + '」訂至少要 ' + min.minBaseQty + unit;
+  }
+  return null;
+}
+
+function convertedQty_(product, qty, unit) {
+  var result = null;
+  parseUnitOptions_(product).forEach(function (o) {
+    if (o.unit === unit && o.factor !== null) result = Number(qty) * o.factor;
+  });
+  return result;
+}
+
+// ---------- 小工具 ----------
+
+function readTable_(sheetName) {
+  var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(sheetName);
+  if (!sheet) throw new Error('找不到分頁「' + sheetName + '」');
+  var values = sheet.getDataRange().getValues();
+  if (values.length < 2) return [];
+  var headers = values[0].map(function (h) { return String(h || '').trim(); });
+  return values.slice(1).map(function (row) {
+    var obj = {};
+    headers.forEach(function (h, i) { if (h) obj[h] = row[i]; });
+    return obj;
+  });
+}
+
+function cleanText_(value, maxLength) {
+  return String(value === undefined || value === null ? '' : value).trim().slice(0, maxLength);
+}
+
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
