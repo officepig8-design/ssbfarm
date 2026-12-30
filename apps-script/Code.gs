@@ -52,6 +52,10 @@ function doPost(e) {
       case 'setOrderStatus': requireAdmin_(body.token); return jsonOutput_(setOrderStatus_(body));
       case 'markAllSent': requireAdmin_(body.token); return jsonOutput_(markAllSent_(body));
       case 'updateSettings': requireAdmin_(body.token); return jsonOutput_(updateSettings_(body));
+      case 'saveFeedOrder': return jsonOutput_(saveFeedOrder_(body));
+      case 'feedRecords': requireAdmin_(body.token); return jsonOutput_(feedRecords_(body));
+      case 'feedSummary': requireAdmin_(body.token); return jsonOutput_(feedSummary_(body));
+      case 'updateFeedRecord': requireAdmin_(body.token); return jsonOutput_(updateFeedRecord_(body));
       default: return jsonOutput_({ ok: false, error: '未知的 action：' + action });
     }
   } catch (err) {
@@ -594,3 +598,177 @@ function withLock_(fn) {
     lock.releaseLock();
   }
 }
+
+// ---------- 飼料訂料與進貨記錄 ----------
+// 資料存在另一份 Google Sheet「飼料記錄管理」，ID 放在指令碼屬性
+// FEED_SPREADSHEET_ID（不要寫死在程式裡）。第一次使用先執行 setupFeed()。
+
+var SHEET_FEED_RECORDS = '飼料進貨記錄';
+var SHEET_FEED_STOCK = '每月盤點';
+var SHEET_FEED_SUMMARY = '月別彙總';
+var FEED_HEADERS = ['訂購日期', '到貨日期', '場別', '舍別', '階段', '飼料廠', '批次', '日齡',
+  '品名/料別', '規格', '訂購數量(T)', '進貨kg', '金額(元)', '單價(元/kg)',
+  '加藥內容(公司加/自備加摘要)', '注意事項/下桶位置', '發票/送貨單號', '現場人員',
+  '記錄人', '照片連結', '備註', '月份'];
+var FEED_STOCK_HEADERS = ['月份', '場別', '舍別', '階段', '首月期初kg', '首月期初金額',
+  '期初庫存kg', '期初庫存金額', '本月進貨kg', '本月進貨金額', '期末盤點kg', '本月耗用kg',
+  '加權平均單價(元/kg)', '本月耗用金額', '期末庫存金額', '盤點人', '盤點日期', '備註'];
+var FEED_SUMMARY_HEADERS = ['月份', '場別', '舍別', '階段', '進貨kg', '進貨金額', '備註'];
+
+function feedSpreadsheet_() {
+  var id = PropertiesService.getScriptProperties().getProperty('FEED_SPREADSHEET_ID');
+  if (!id) {
+    throw new Error('飼料記錄尚未設定：請先建立 Google Sheet「飼料記錄管理」，' +
+      '把試算表 ID 加到指令碼屬性 FEED_SPREADSHEET_ID，再執行 setupFeed()');
+  }
+  return SpreadsheetApp.openById(id);
+}
+
+/**
+ * 飼料模組第一次使用執行一次（可重複執行，不會刪資料）：
+ * 建立「飼料進貨記錄」「每月盤點」「月別彙總」分頁與表頭。
+ */
+function setupFeed() {
+  var ss = feedSpreadsheet_();
+  [[SHEET_FEED_RECORDS, FEED_HEADERS],
+   [SHEET_FEED_STOCK, FEED_STOCK_HEADERS],
+   [SHEET_FEED_SUMMARY, FEED_SUMMARY_HEADERS]].forEach(function (pair) {
+    var sheet = ss.getSheetByName(pair[0]) || ss.insertSheet(pair[0]);
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, pair[1].length).setValues([pair[1]]);
+      sheet.setFrozenRows(1);
+    }
+  });
+  return 'setupFeed 完成：飼料進貨記錄、每月盤點、月別彙總分頁已就緒。';
+}
+
+function feedSheet_() {
+  var sheet = feedSpreadsheet_().getSheetByName(SHEET_FEED_RECORDS);
+  if (!sheet) { setupFeed(); sheet = feedSpreadsheet_().getSheetByName(SHEET_FEED_RECORDS); }
+  return sheet;
+}
+
+function feedDuplicateKey_(orderDate, farm, vendor, batch, feedName, qtyT) {
+  return [orderDate, farm, vendor, batch, feedName, qtyT].join('|');
+}
+
+function saveFeedOrder_(body) {
+  return withLock_(function () {
+    var records = Array.isArray(body.records) ? body.records : [];
+    if (!records.length) throw new Error('沒有可存入的飼料明細');
+    if (records.length > 50) throw new Error('單筆訂料品項太多，請分批存入');
+    var sheet = feedSheet_();
+    var values = sheet.getDataRange().getValues();
+    var existing = {};
+    for (var i = 1; i < values.length; i++) {
+      var v = values[i];
+      existing[feedDuplicateKey_(
+        v[0] instanceof Date ? Utilities.formatDate(v[0], 'Asia/Taipei', 'yyyy-MM-dd') : String(v[0]),
+        String(v[2]), String(v[5]), String(v[6]).padStart(4, '0'),
+        String(v[8]), Number(v[10]))] = true;
+    }
+    var rows = records.map(function (r) {
+      var qtyT = Number(r.qtyT);
+      if (!cleanText_(r.farm, 50) || !cleanText_(r.feedName, 80) || !(qtyT > 0)) {
+        throw new Error('飼料明細不完整：場別、品名、數量都要填');
+      }
+      if (!cleanText_(r.barn, 20)) throw new Error('「' + r.feedName + '」請先選舍別');
+      var kg = Math.round(qtyT * 1000);
+      var amount = r.amount === '' || r.amount == null ? '' : Number(r.amount);
+      return [
+        cleanText_(r.orderDate, 10), cleanText_(r.deliveryDate, 10),
+        cleanText_(r.farm, 50), cleanText_(r.barn, 20), cleanText_(r.stage, 10),
+        cleanText_(r.vendor, 20), cleanText_(r.batch, 4),
+        r.age == null ? '' : Number(r.age),
+        cleanText_(r.feedName, 80), cleanText_(r.spec, 20), qtyT, kg,
+        amount, amount === '' || !kg ? '' : amount / kg,
+        cleanText_(r.medSummary, 500), cleanText_(r.note, 200),
+        cleanText_(r.invoiceNo, 50), cleanText_(r.staff, 50),
+        cleanText_(r.recorder, 30), cleanText_(r.photoUrl, 300),
+        cleanText_(r.remark, 200),
+        String(r.deliveryDate || '').slice(0, 7)
+      ];
+    });
+    var dup = rows.some(function (row) {
+      return existing[feedDuplicateKey_(row[0], row[2], row[5],
+        String(row[6]).padStart(4, '0'), row[8], row[10])];
+    });
+    if (dup && !body.force) return { ok: true, duplicate: true, saved: 0 };
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, FEED_HEADERS.length)
+      .setValues(rows);
+    return { ok: true, duplicate: false, saved: rows.length };
+  });
+}
+
+function readFeedRecords_() {
+  var sheet = feedSheet_();
+  var values = sheet.getDataRange().getValues();
+  var records = [];
+  for (var i = 1; i < values.length; i++) {
+    var v = values[i];
+    if (!String(v[2] || '').trim()) continue;
+    function dateText(x) {
+      return x instanceof Date
+        ? Utilities.formatDate(x, 'Asia/Taipei', 'yyyy-MM-dd') : String(x || '');
+    }
+    records.push({
+      row: i + 1,
+      orderDate: dateText(v[0]), deliveryDate: dateText(v[1]),
+      farm: String(v[2]), barn: String(v[3]), stage: String(v[4]),
+      vendor: String(v[5]), batch: String(v[6]).padStart(4, '0'),
+      age: v[7] === '' ? null : Number(v[7]),
+      feedName: String(v[8]), spec: String(v[9]),
+      qtyT: Number(v[10]) || 0, kg: Number(v[11]) || 0,
+      amount: v[12] === '' ? '' : Number(v[12]),
+      unitPrice: v[13] === '' ? '' : Number(v[13]),
+      medSummary: String(v[14] || ''), note: String(v[15] || ''),
+      invoiceNo: String(v[16] || ''), staff: String(v[17] || ''),
+      month: normalizeMonth_(v[21] || v[1])
+    });
+  }
+  return records.reverse(); // 新的在前
+}
+
+function feedRecords_(body) {
+  var month = String(body.month || '').trim();
+  var farm = cleanText_(body.farm, 50), barn = cleanText_(body.barn, 20);
+  var records = readFeedRecords_().filter(function (r) {
+    return (!month || r.month === month) && (!farm || r.farm === farm) &&
+      (!barn || r.barn === barn);
+  });
+  return { ok: true, records: records };
+}
+
+function feedSummary_(body) {
+  var month = String(body.month || '').trim();
+  var groups = {};
+  readFeedRecords_().forEach(function (r) {
+    if (month && r.month !== month) return;
+    var key = [r.month, r.farm, r.barn, r.stage].join('|');
+    if (!groups[key]) {
+      groups[key] = { month: r.month, farm: r.farm, barn: r.barn,
+        stage: r.stage, count: 0, kg: 0, amount: 0 };
+    }
+    groups[key].count += 1;
+    groups[key].kg += r.kg;
+    groups[key].amount += Number(r.amount) || 0;
+  });
+  return { ok: true, summary: Object.keys(groups).map(function (k) { return groups[k]; }) };
+}
+
+function updateFeedRecord_(body) {
+  return withLock_(function () {
+    var row = Number(body.row);
+    if (!(row >= 2)) throw new Error('找不到這筆記錄');
+    var sheet = feedSheet_();
+    if (row > sheet.getLastRow()) throw new Error('找不到這筆記錄');
+    var amount = body.amount === '' || body.amount == null ? '' : Number(body.amount);
+    if (amount !== '' && !(amount >= 0)) throw new Error('金額不正確');
+    var kg = Number(sheet.getRange(row, 12).getValue()) || 0;
+    sheet.getRange(row, 13).setValue(amount);
+    sheet.getRange(row, 14).setValue(amount === '' || !kg ? '' : amount / kg);
+    sheet.getRange(row, 17).setValue(cleanText_(body.invoiceNo, 50));
+    return { ok: true };
+  });
+}
+
