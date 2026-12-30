@@ -10,6 +10,6 @@
 //   正式上線前一定要把 Apps Script 網址貼進來。
 // ============================================================
 window.SSBFARM_CONFIG = {
-  API_URL: "",
+  API_URL: "https://script.google.com/macros/s/AKfycbyocOCE4mv_4Z2nSfkHHtJ5sC3qKy0tRc2YWcMmeIz_J1_rHeKitTDz6X_wjeBHx6-5/exec",
   SITE_NAME: "SSBfarm 畜牧器具訂購",
 };
