@@ -156,7 +156,7 @@ function readSettings_() {
 function publicSettings_() {
   var raw = readSettings_();
   return {
-    orderingMonth: String(raw.orderingMonth || Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM')),
+    orderingMonth: normalizeMonth_(raw.orderingMonth) || Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM'),
     deadline: String(raw.deadline || ''),
     isOpen: String(raw.isOpen).toUpperCase() !== 'FALSE',
     announcement: String(raw.announcement || '')
@@ -318,13 +318,22 @@ function markAllSent_(body) {
     var values = sheet.getDataRange().getValues();
     var orderNos = {};
     for (var i = 1; i < values.length; i++) {
-      if (String(values[i][1]) === month && String(values[i][11]) === STATUS_PENDING) {
+      if (normalizeMonth_(values[i][1]) === month && String(values[i][11]) === STATUS_PENDING) {
         sheet.getRange(i + 1, 12).setValue(STATUS_SENT);
         orderNos[String(values[i][0])] = true;
       }
     }
     return { ok: true, updatedOrders: Object.keys(orderNos).length };
   });
+}
+
+function normalizeMonth_(value) {
+  if (value instanceof Date) return Utilities.formatDate(value, 'Asia/Taipei', 'yyyy-MM');
+  var text = String(value || '').trim();
+  var m = text.match(/(\d{4})[-\/](\d{1,2})/) || text.match(/(\d{4})年(\d{1,2})月/);
+  if (m) return m[1] + '-' + ('0' + m[2]).slice(-2);
+  var d = new Date(text);
+  return text && !isNaN(d.getTime()) ? Utilities.formatDate(d, 'Asia/Taipei', 'yyyy-MM') : text;
 }
 
 function readOrderRows_() {
@@ -336,7 +345,7 @@ function readOrderRows_() {
     if (!String(v[0] || '').trim()) continue;
     rows.push({
       orderNo: String(v[0]).trim(),
-      month: String(v[1] || '').trim(),
+      month: normalizeMonth_(v[1]),
       submittedAt: v[2] instanceof Date ? v[2].toISOString() : String(v[2] || ''),
       farm: String(v[3] || '').trim(),
       orderer: String(v[4] || '').trim(),
