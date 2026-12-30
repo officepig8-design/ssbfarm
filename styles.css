@@ -32,7 +32,7 @@ body {
 }
 
 .header-inner { display: flex; align-items: center; gap: 10px; max-width: 1100px; margin: 0 auto; }
-.logo { border-radius: 10px; background: #fff; }
+.logo { border-radius: 10px; background: #fff; width: auto; height: 40px; object-fit: contain; padding: 2px 6px; }
 .header-title { display: flex; flex-direction: column; line-height: 1.15; flex: 1; }
 .header-title strong { font-size: 22px; letter-spacing: .5px; }
 .header-title span { font-size: 13px; opacity: .92; }
