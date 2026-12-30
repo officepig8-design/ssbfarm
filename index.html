@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SSBfarm 畜牧器具訂購</title>
+<meta name="description" content="SSBfarm 各場畜牧器具線上訂購">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="header-inner">
+    <img class="logo" src="logo.svg" alt="SSBfarm 標誌" width="40" height="40">
+    <div class="header-title">
+      <strong>SSBfarm</strong>
+      <span>畜牧器具訂購</span>
+    </div>
+    <button id="cartButton" class="cart-button" type="button" aria-label="查看購物車">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M7 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM3 2h3l2.6 12.4A2 2 0 0 0 10.6 16H19a2 2 0 0 0 2-1.6L22.4 7H6.1L5.5 4H3V2Zm5.2 14.5 1 1.5H20v2H9.2a2 2 0 0 1-1.7-3l1.1-1.8-2-9.2h2.1l1 4.5h11.9l-1 4H9.7l-.5 1Z" transform="scale(.92)"/></svg>
+      <span id="cartCount" class="cart-count" hidden>0</span>
+    </button>
+  </div>
+  <div class="search-row">
+    <input id="searchInput" type="search" placeholder="搜尋商品，例如：授精管、針頭、保溫燈泡" aria-label="搜尋商品">
+  </div>
+  <nav id="categoryBar" class="category-bar" aria-label="商品分類"></nav>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<main>
+  <!-- 商品 -->
+  <section id="view-shop" class="view">
+    <p id="shopStatus" class="status-line">商品載入中…</p>
+    <div id="productGrid" class="product-grid"></div>
+    <p id="emptyShop" class="empty" hidden>找不到符合的商品，換個關鍵字試試。</p>
+  </section>
+
+  <!-- 購物車 -->
+  <section id="view-cart" class="view" hidden>
+    <h2>購物車</h2>
+    <div id="cartItems"></div>
+    <p id="emptyCart" class="empty">購物車是空的，先去挑商品吧。</p>
+    <form id="checkoutForm" class="panel" hidden>
+      <label>場別
+        <select id="farmSelect" required></select>
+      </label>
+      <label>訂購人姓名
+        <input id="ordererInput" type="text" maxlength="30" placeholder="請填姓名" required>
+      </label>
+      <label>備註（選填）
+        <input id="noteInput" type="text" maxlength="200" placeholder="例如：急用、送到辦公室">
+      </label>
+      <p id="checkoutError" class="error" role="alert" hidden></p>
+      <button id="submitOrderButton" class="primary-button" type="submit">送出訂單</button>
+    </form>
+    <div id="orderSuccess" class="panel success" hidden></div>
+  </section>
+
+  <!-- 我的訂單 -->
+  <section id="view-myorders" class="view" hidden>
+    <h2>我的訂單</h2>
+    <p class="hint">這支手機／這台電腦送出的訂單會顯示在這裡。</p>
+    <button id="refreshMyOrders" class="secondary-button" type="button">重新整理</button>
+    <div id="myOrdersList"></div>
+  </section>
+
+  <!-- 管理 -->
+  <section id="view-admin" class="view" hidden>
+    <h2>管理彙總</h2>
+    <form id="adminLoginForm" class="panel">
+      <label>管理者密碼
+        <input id="adminPassword" type="password" autocomplete="current-password" placeholder="請輸入管理者密碼">
+      </label>
+      <p id="adminLoginError" class="error" role="alert" hidden></p>
+      <button class="primary-button" type="submit">登入管理頁</button>
+    </form>
+
+    <div id="adminPanel" hidden>
+      <div class="panel">
+        <h3>訂購設定</h3>
+        <label>訂購月份
+          <input id="settingMonth" type="month">
+        </label>
+        <label>截止說明
+          <input id="settingDeadline" type="text" maxlength="100" placeholder="例如：12/25 17:00 截止">
+        </label>
+        <label>公告（顯示在商品頁上方，選填）
+          <input id="settingAnnouncement" type="text" maxlength="200" placeholder="例如：本月訂購開始，請各場於25號前下單">
+        </label>
+        <label class="checkbox-row">
+          <input id="settingOpen" type="checkbox"> 開放訂購（取消勾選＝暫停接單）
+        </label>
+        <button id="saveSettingsButton" class="secondary-button" type="button">儲存設定</button>
+        <span id="settingsSaved" class="saved-note" hidden>已儲存</span>
+      </div>
+
+      <div class="panel">
+        <h3>廠商彙總</h3>
+        <label>查看月份
+          <input id="adminMonth" type="month">
+        </label>
+        <button id="loadAdminOrdersButton" class="secondary-button" type="button">載入訂單</button>
+        <label class="checkbox-row">
+          <input id="includeSentCheckbox" type="checkbox"> 複製清單時包含「已傳廠商」的訂單（預設只複製待彙總，避免重複傳）
+        </label>
+        <div id="adminSummary"></div>
+        <div class="button-row">
+          <button id="copyVendorButton" class="primary-button" type="button">複製廠商清單</button>
+          <button id="copyFarmButton" class="secondary-button" type="button">複製各場明細</button>
+          <button id="downloadCsvButton" class="secondary-button" type="button">下載 CSV</button>
+          <button id="markAllSentButton" class="secondary-button" type="button">全部標記已傳廠商</button>
+        </div>
+        <p id="adminMessage" class="saved-note" role="status" hidden></p>
+      </div>
+
+      <div class="panel">
+        <h3>訂單列表</h3>
+        <div id="adminOrdersList"></div>
+      </div>
+
+      <button id="adminLogoutButton" class="secondary-button" type="button">登出管理頁</button>
+    </div>
+  </section>
+</main>
+
+<nav class="bottom-nav" aria-label="主要功能">
+  <button type="button" data-view="shop" class="active">商品</button>
+  <button type="button" data-view="cart">購物車 <span id="navCartCount" class="nav-badge" hidden>0</span></button>
+  <button type="button" data-view="myorders">我的訂單</button>
+  <button type="button" data-view="admin">管理</button>
+</nav>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="config.js"></script>
+<script src="catalog-fallback.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
