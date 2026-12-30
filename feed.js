@@ -219,8 +219,8 @@
       deliveryDate: $("deliveryDate").value,
       batch: $("batchInput").value.trim().padStart(4, "0"),
       age: calcAge($("batchInput").value, $("deliveryDate").value),
-      staff1: $("staff1").value.trim(), phone1: $("phone1").value.trim(),
-      staff2: $("staff2").value.trim(), phone2: $("phone2").value.trim(),
+      staff1: "", phone1: "",
+      staff2: "", phone2: "",
       medMode: $("medMode").value, medWeek: $("medWeek").value,
       lines: lines,
     };
@@ -277,8 +277,6 @@
         "<tr><td>批次</td><td>" + esc(form.batch) + "</td><td>日齡</td><td>" + esc(form.age == null ? "" : form.age) + "</td></tr>" +
         "<tr><td>料別</td><td>" + esc(first.name || "") + "</td><td>規格</td><td>" + esc(first.spec || "") + "</td></tr>" +
         "<tr><td>數量</td><td>" + esc(first.qtyT || "") + "T</td><td>備註</td><td>" + esc(first.note || "") + "</td></tr>" +
-        "<tr><td>現場人員1</td><td>" + esc(form.staff1) + "</td><td>連絡電話1</td><td>" + esc(form.phone1) + "</td></tr>" +
-        "<tr><td>現場人員2</td><td>" + esc(form.staff2) + "</td><td>連絡電話2</td><td>" + esc(form.phone2) + "</td></tr>" +
         '<tr class="med-head"><td colspan="4">加藥</td></tr>' +
         '<tr class="med-head"><td colspan="2">公司加</td><td colspan="2">自備加</td></tr>' +
         medRows + "</table></div>";
@@ -464,7 +462,7 @@
   addLine();
   loadFarms().then(refresh);
   ["farmSelect", "vendorSelect", "orderDate", "deliveryDate", "batchInput",
-   "staff1", "phone1", "staff2", "phone2", "medMode", "medWeek",
+   "medMode", "medWeek",
    "manualCompany", "manualSelf"].forEach(function (id) {
     $(id).addEventListener("input", refresh);
     $(id).addEventListener("change", refresh);
