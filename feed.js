@@ -61,6 +61,43 @@
     };
   }
 
+  // 試算表「加藥對照表」列 -> 加藥資料。接受三種形狀：
+  // 後端回傳的物件（apply/ageFrom/...）、中文表頭物件、九欄陣列（含表頭列）。
+  function normalizeMedRows(rows) {
+    function num(v) {
+      if (v == null || String(v).trim() === "") return null;
+      var n = Number(v);
+      return isNaN(n) ? null : n;
+    }
+    function text(v) { return String(v == null ? "" : v).trim(); }
+    var out = [];
+    (rows || []).forEach(function (r) {
+      var m;
+      if (Array.isArray(r)) {
+        if (text(r[0]) === "適用") return; // 表頭列
+        m = { apply: text(r[0]), ageFrom: num(r[1]), ageTo: num(r[2]),
+          feed: text(r[3]), week: text(r[4]), vendor: text(r[5]),
+          name: text(r[6]), dose: num(r[7]), kind: text(r[8]) };
+      } else if (r && typeof r === "object") {
+        m = {
+          apply: text(r.apply != null ? r.apply : r["適用"]),
+          ageFrom: num(r.ageFrom != null ? r.ageFrom : r["日齡起"]),
+          ageTo: num(r.ageTo != null ? r.ageTo : r["日齡訖"]),
+          feed: text(r.feed != null ? r.feed : r["料別"]),
+          week: text(r.week != null ? r.week : r["加藥週"]),
+          vendor: text(r.vendor != null ? r.vendor : r["飼料廠"]),
+          name: text(r.name != null ? r.name : r["廠商藥名"]),
+          dose: num(r.dose != null ? r.dose : r["劑量"]),
+          kind: text(r.kind != null ? r.kind : r["加藥分類"]),
+        };
+      } else return;
+      if (!m.name || !m.vendor) return; // 空白列跳過
+      if (m.dose === null) m.dose = "";
+      out.push(m);
+    });
+    return out;
+  }
+
   function medSummary(med) {
     function fmt(list) {
       return list.map(function (r) { return r.name + " " + r.dose; }).join("、");
@@ -109,7 +146,8 @@
 
   var logic = {
     calcAge: calcAge, weekdayText: weekdayText, templateType: templateType,
-    lookupMeds: lookupMeds, medSummary: medSummary, inferBarn: inferBarn,
+    lookupMeds: lookupMeds, normalizeMedRows: normalizeMedRows,
+    medSummary: medSummary, inferBarn: inferBarn,
     stageOfBarn: stageOfBarn, duplicateKey: duplicateKey,
     findDuplicates: findDuplicates, VENDORS: VENDORS, FALLBACK_FARMS: FALLBACK_FARMS,
   };
@@ -120,7 +158,8 @@
   var config = window.SSBFARM_CONFIG || {};
   var API_URL = String(config.API_URL || "").trim();
   var DEMO = !API_URL;
-  var MEDS = window.SSBFARM_FEED_MEDS || [];
+  var MEDS = window.SSBFARM_FEED_MEDS || []; // 內建備援，試算表有資料時會被取代
+  var medsSource = "內建";
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -156,6 +195,26 @@
     }).join("");
     $("farmSelect").innerHTML = opts;
     $("adminFarm").innerHTML = '<option value="">全部場別</option>' + opts;
+  }
+
+  function showMedsSource() {
+    var el = $("medSourceNote");
+    if (el) el.textContent = "加藥資料來源：" + medsSource +
+      (medsSource === "試算表"
+        ? "（在「飼料記錄管理」加藥對照表改完，重新整理本頁就會更新）"
+        : "（試算表加藥對照表尚無資料，先用網站內建版）");
+  }
+
+  // 加藥優先讀試算表「加藥對照表」（施慧情可自己改），讀不到才用內建 feed-meds.js
+  async function loadMeds() {
+    if (DEMO) { showMedsSource(); return; }
+    try {
+      var data = await apiPost("feedMeds", {});
+      var rows = normalizeMedRows(data.meds || []);
+      if (rows.length) { MEDS = rows; medsSource = "試算表"; }
+    } catch (e) { /* 後端未更新或讀取失敗：維持內建加藥表 */ }
+    showMedsSource();
+    refresh();
   }
 
   async function loadFarms() {
@@ -461,6 +520,7 @@
   $("adminMonth").value = todayISO().slice(0, 7);
   addLine();
   loadFarms().then(refresh);
+  loadMeds();
   ["farmSelect", "vendorSelect", "orderDate", "deliveryDate", "batchInput",
    "medMode", "medWeek",
    "manualCompany", "manualSelf"].forEach(function (id) {
