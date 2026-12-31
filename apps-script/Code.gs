@@ -33,6 +33,7 @@ function doGet(e) {
     var action = (e && e.parameter && e.parameter.action) || '';
     if (action === 'catalog') return jsonOutput_(getCatalog_());
     if (action === 'feedMeds') return jsonOutput_(feedMeds_());
+    if (action === 'feedOptions') return jsonOutput_(feedOptions_());
     if (action === 'ping') return jsonOutput_({ ok: true, message: 'SSBfarm API 正常' });
     return jsonOutput_({ ok: false, error: '未知的 action：' + action });
   } catch (err) {
@@ -56,6 +57,7 @@ function doPost(e) {
       case 'updateSettings': requireAdmin_(body.token); return jsonOutput_(updateSettings_(body));
       case 'saveFeedOrder': return jsonOutput_(saveFeedOrder_(body));
       case 'feedMeds': return jsonOutput_(feedMeds_());
+      case 'feedOptions': return jsonOutput_(feedOptions_());
       case 'feedRecords': requireAdmin_(body.token); return jsonOutput_(feedRecords_(body));
       case 'feedSummary': requireAdmin_(body.token); return jsonOutput_(feedSummary_(body));
       case 'updateFeedRecord': requireAdmin_(body.token); return jsonOutput_(updateFeedRecord_(body));
@@ -613,6 +615,7 @@ var SHEET_FEED_RECORDS = '飼料進貨記錄';
 var SHEET_FEED_STOCK = '每月盤點';
 var SHEET_FEED_SUMMARY = '月別彙總';
 var SHEET_FEED_MEDS = '加藥對照表';
+var SHEET_FEED_OPTIONS = '訂料選項';
 var FEED_HEADERS = ['訂購日期', '到貨日期', '場別', '舍別', '階段', '飼料廠', '批次', '日齡',
   '品名/料別', '規格', '訂購數量(T)', '進貨kg', '金額(元)', '單價(元/kg)',
   '加藥內容(公司加/自備加摘要)', '注意事項/下桶位置', '發票/送貨單號', '現場人員',
@@ -624,6 +627,19 @@ var FEED_SUMMARY_HEADERS = ['月份', '場別', '舍別', '階段', '進貨kg', 
 // 加藥對照表欄位與網站 feed-meds.js 完全對應，施慧情可直接在試算表改藥名/劑量/日齡/分類。
 var FEED_MED_HEADERS = ['適用', '日齡起', '日齡訖', '料別', '加藥週', '飼料廠',
   '廠商藥名', '劑量', '加藥分類'];
+// 訂料選項：料別/規格/舍別下拉選單，施慧情可直接在試算表增修、排序、停用。
+var FEED_OPTION_HEADERS = ['類別', '選項', '排序', '啟用'];
+var FEED_OPTION_SEED = [
+  ['料別', '母前料', 1, '是'], ['料別', '母後料', 2, '是'],
+  ['料別', '哺乳料（順）', 3, '是'], ['料別', '哺乳料', 4, '是'],
+  ['料別', '保育料', 5, '是'], ['料別', '肉豬料', 6, '是'],
+  ['規格', '粉/散', 1, '是'], ['規格', '3.5粒/散', 2, '是'],
+  ['規格', '粒/散', 3, '是'], ['規格', '粉', 4, '是'],
+  ['規格', '粒', 5, '是'], ['規格', '散', 6, '是'],
+  ['舍別', '保育舍', 1, '是'], ['舍別', '肉豬舍', 2, '是'],
+  ['舍別', '母豬舍', 3, '是'], ['舍別', '分娩舍', 4, '是'],
+  ['舍別', '配種舍', 5, '是'], ['舍別', '其他舍別', 6, '是']
+];
 
 function feedSpreadsheet_() {
   var id = PropertiesService.getScriptProperties().getProperty('FEED_SPREADSHEET_ID');
@@ -636,7 +652,8 @@ function feedSpreadsheet_() {
 
 /**
  * 飼料模組第一次使用執行一次（可重複執行，不會刪資料）：
- * 建立「飼料進貨記錄」「每月盤點」「月別彙總」「加藥對照表」分頁與表頭。
+ * 建立「飼料進貨記錄」「每月盤點」「月別彙總」「加藥對照表」「訂料選項」分頁與表頭。
+ * 訂料選項空白時自動填入現行料別/規格/舍別（已有資料不覆蓋）。
  * 加藥對照表只建表頭（不覆蓋既有資料）；360 列現行加藥資料由管理者貼入。
  */
 function setupFeed() {
@@ -644,14 +661,20 @@ function setupFeed() {
   [[SHEET_FEED_RECORDS, FEED_HEADERS],
    [SHEET_FEED_STOCK, FEED_STOCK_HEADERS],
    [SHEET_FEED_SUMMARY, FEED_SUMMARY_HEADERS],
-   [SHEET_FEED_MEDS, FEED_MED_HEADERS]].forEach(function (pair) {
+   [SHEET_FEED_MEDS, FEED_MED_HEADERS],
+   [SHEET_FEED_OPTIONS, FEED_OPTION_HEADERS]].forEach(function (pair) {
     var sheet = ss.getSheetByName(pair[0]) || ss.insertSheet(pair[0]);
     if (sheet.getLastRow() === 0) {
       sheet.getRange(1, 1, 1, pair[1].length).setValues([pair[1]]);
       sheet.setFrozenRows(1);
     }
   });
-  return 'setupFeed 完成：飼料進貨記錄、每月盤點、月別彙總、加藥對照表分頁已就緒。';
+  var optSheet = ss.getSheetByName(SHEET_FEED_OPTIONS);
+  if (optSheet.getLastRow() < 2) {
+    optSheet.getRange(2, 1, FEED_OPTION_SEED.length, FEED_OPTION_HEADERS.length)
+      .setValues(FEED_OPTION_SEED);
+  }
+  return 'setupFeed 完成：飼料進貨記錄、每月盤點、月別彙總、加藥對照表、訂料選項分頁已就緒。';
 }
 
 function feedSheet_() {
@@ -834,6 +857,42 @@ function feedMeds_() {
     // 試算表未設定等情況不擋訂料：回空陣列讓網站用內建加藥表
     return { ok: true, meds: [] };
   }
+}
+
+/** 讀取「訂料選項」給網站下拉選單（公開讀取）。啟用填 是/TRUE/1；排序小到大。 */
+function feedOptions_() {
+  var empty = { ok: true, options: { feedTypes: [], specs: [], barns: [] } };
+  try {
+    var sheet = feedSpreadsheet_().getSheetByName(SHEET_FEED_OPTIONS);
+    if (!sheet || sheet.getLastRow() < 2) return empty;
+    var values = sheet.getDataRange().getValues();
+    var header = values[0].map(function (h) { return String(h || '').trim(); });
+    var idx = {};
+    FEED_OPTION_HEADERS.forEach(function (n) { idx[n] = header.indexOf(n); });
+    if (idx['類別'] === -1 || idx['選項'] === -1) return empty;
+    var map = { '料別': 'feedTypes', '規格': 'specs', '舍別': 'barns' };
+    var grouped = { feedTypes: [], specs: [], barns: [] };
+    for (var i = 1; i < values.length; i++) {
+      var v = values[i];
+      var cat = map[String(v[idx['類別']] || '').trim()];
+      var name = String(v[idx['選項']] || '').trim();
+      if (!cat || !name) continue;
+      var enabled = idx['啟用'] === -1 ? '是'
+        : String(v[idx['啟用']] == null ? '' : v[idx['啟用']]).trim();
+      if (!/^(是|true|1|啟用|yes|y)$/i.test(enabled)) continue;
+      var sort = idx['排序'] === -1 ? i : Number(v[idx['排序']]);
+      grouped[cat].push({ name: name, sort: isNaN(sort) ? i : sort, row: i });
+    }
+    var options = {};
+    Object.keys(grouped).forEach(function (k) {
+      var seen = {};
+      options[k] = grouped[k]
+        .sort(function (a, b) { return a.sort - b.sort || a.row - b.row; })
+        .map(function (o) { return o.name; })
+        .filter(function (n) { return seen[n] ? false : (seen[n] = true); });
+    });
+    return { ok: true, options: options };
+  } catch (err) { return empty; }
 }
 
 // ---------- 資優水電班 客戶簽名 QR ----------
