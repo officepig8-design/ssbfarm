@@ -185,6 +185,13 @@ function farmDetailsText(month, orders, includeSent) {
   return lines.join("\n");
 }
 
+function validateCheckout(farm, orderer) {
+  const missing = [];
+  if (!String(farm || "").trim()) missing.push("場別");
+  if (!String(orderer || "").trim()) missing.push("訂購人姓名");
+  return missing;
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -202,7 +209,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     CATEGORIES, baseUnitOf, parseUnitOptions, parseMinimum, validateItem,
     convertedQty, defaultSelection, normalizePhotoUrl, aggregateOrders,
-    vendorListText, farmDetailsText,
+    vendorListText, farmDetailsText, validateCheckout,
   };
 }
 
@@ -437,9 +444,19 @@ if (typeof document !== "undefined") {
     const showError = (msg) => { errorEl.textContent = msg; errorEl.hidden = false; };
     errorEl.hidden = true;
 
+    const farmEl = $("farmSelect");
+    const ordererEl = $("ordererInput");
+    farmEl.classList.toggle("field-invalid", !farm);
+    ordererEl.classList.toggle("field-invalid", !orderer);
+    farmEl.setAttribute("aria-invalid", String(!farm));
+    ordererEl.setAttribute("aria-invalid", String(!orderer));
     if (!state.settings.isOpen) return showError("目前暫停接單，開放後再送出。");
-    if (!farm) return showError("請先選擇場別。");
-    if (!orderer) return showError("請填訂購人姓名。");
+    const missing = validateCheckout(farm, orderer);
+    if (missing.length) {
+      showError(`無法下單：${missing.join("、")}為必填，請先填寫。`);
+      (!farm ? farmEl : ordererEl).focus();
+      return;
+    }
     if (state.cart.length === 0) return showError("購物車是空的。");
     for (const item of state.cart) {
       const error = validateItem(productByCode(item.code), item.qty, item.unit);
@@ -804,6 +821,14 @@ if (typeof document !== "undefined") {
     });
 
     $("checkoutForm").addEventListener("submit", submitOrder);
+    $("farmSelect").addEventListener("change", (e) => {
+      e.target.classList.toggle("field-invalid", !e.target.value);
+      if (e.target.value) $("checkoutError").hidden = true;
+    });
+    $("ordererInput").addEventListener("input", (e) => {
+      e.target.classList.toggle("field-invalid", !e.target.value.trim());
+      if (e.target.value.trim()) $("checkoutError").hidden = true;
+    });
     $("refreshMyOrders").addEventListener("click", loadMyOrders);
     $("myOrdersList").addEventListener("click", (e) => {
       if (!e.target.closest(".cancel-order-button")) return;

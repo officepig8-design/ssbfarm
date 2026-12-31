@@ -156,7 +156,9 @@ h3 { margin: 0 0 10px; font-size: 17px; }
   background: #fff; color: var(--primary-dark); font-size: 15px; font-weight: 600; cursor: pointer;
 }
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.error { color: var(--danger); font-size: 15px; }
+.error { color: var(--danger); font-size: 15px; font-weight: 700; }
+.required-mark { color: var(--danger); font-size: 13px; }
+.panel select.field-invalid, .panel input.field-invalid { border: 2px solid var(--danger); background: #fff1f2; outline: none; }
 .saved-note { color: var(--primary); font-size: 14px; margin-left: 8px; }
 .success { border-color: #7cc4e8; background: #e8f5fc; }
 
