@@ -43,11 +43,11 @@
       <label>到貨日期
         <input id="deliveryDate" type="date">
       </label>
-      <label>批次（四碼，例如 1225）
-        <input id="batchInput" type="text" inputmode="numeric" maxlength="4" placeholder="1225">
+      <label>批次（四碼，例如 1225；產房料沒有批次可空白）
+        <input id="batchInput" type="text" inputmode="numeric" maxlength="4" placeholder="沒有批次就空白">
       </label>
       <label>日齡（自動：到貨日期－批次＋28）
-        <input id="ageInput" type="text" readonly placeholder="填批次與到貨日期後自動算">
+        <input id="ageInput" type="text" readonly placeholder="有批次才自動算，沒有批次空白">
       </label>
       <label>加藥模式（新農科／國興）
         <select id="medMode">

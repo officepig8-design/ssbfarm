@@ -39,9 +39,23 @@
     return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
   }
 
-  // 日齡 = 到貨日期 - 批次日期 + 28；批次為 MMDD 四碼，跨年自動往前推一年
+  // 批次選填（產房料可能沒有批次）：空白保持空白，不顯示 0000
+  function normalizeBatch(batch) {
+    var b = String(batch == null ? "" : batch).trim();
+    if (!b || b === "0000") return "";
+    return /^\d{1,4}$/.test(b) ? b.padStart(4, "0") : b;
+  }
+
+  // 訂購數量手打：接受 2、2.5 等小數，無效回 0
+  function parseQty(v) {
+    var n = parseFloat(String(v == null ? "" : v).trim());
+    return isNaN(n) || n < 0 ? 0 : n;
+  }
+
+  // 日齡 = 到貨日期 - 批次日期 + 28；批次為 MMDD 四碼，跨年自動往前推一年；無批次回 null（空白）
   function calcAge(batch, deliveryISO) {
-    var b = String(batch || "").trim().padStart(4, "0");
+    var b = normalizeBatch(batch);
+    if (!b) return null;
     var delivery = parseISODate(deliveryISO);
     if (!/^\d{4}$/.test(b) || !delivery) return null;
     var month = +b.slice(0, 2), day = +b.slice(2, 4);
@@ -165,7 +179,7 @@
   }
 
   var logic = {
-    calcAge: calcAge, weekdayText: weekdayText, templateType: templateType,
+    calcAge: calcAge, normalizeBatch: normalizeBatch, parseQty: parseQty, weekdayText: weekdayText, templateType: templateType,
     lookupMeds: lookupMeds, normalizeMedRows: normalizeMedRows,
     medSummary: medSummary, inferBarn: inferBarn,
     stageOfBarn: stageOfBarn, duplicateKey: duplicateKey, normalizeOptions: normalizeOptions,
@@ -311,7 +325,7 @@
         optionTags(OPTIONS.feedTypes, values.name || "", "請選擇") + "</select></label>" +
       '<label>規格<select class="line-spec">' +
         optionTags(OPTIONS.specs, values.spec || "", "") + "</select></label>" +
-      '<label>數量（T）<input class="line-qty" type="number" min="0" step="0.1" value="' + esc(values.qtyT || "") + '"></label>' +
+      '<label>數量（T，手打）<input class="line-qty" type="text" inputmode="decimal" placeholder="例如 2.5" value="' + esc(values.qtyT || "") + '"></label>' +
       '<label>加藥內容／週次<input class="line-med" type="text" placeholder="旭順/久毅填週次" value="' + esc(values.medNote || "") + '"></label>' +
       '<label>注意事項／下桶位置<input class="line-note" type="text" placeholder="例如：下母前桶、A、B桶各下1T" value="' + esc(values.note || "") + '"></label>' +
       '<label class="line-barn-wrap">舍別（存記錄用）<select class="line-barn">' +
@@ -333,7 +347,7 @@
         return {
           name: div.querySelector(".line-name").value.trim(),
           spec: div.querySelector(".line-spec").value,
-          qtyT: parseFloat(div.querySelector(".line-qty").value) || 0,
+          qtyT: parseQty(div.querySelector(".line-qty").value),
           medNote: div.querySelector(".line-med").value.trim(),
           note: div.querySelector(".line-note").value.trim(),
           barn: div.querySelector(".line-barn").value,
@@ -345,7 +359,7 @@
       vendor: $("vendorSelect").value,
       orderDate: $("orderDate").value,
       deliveryDate: $("deliveryDate").value,
-      batch: $("batchInput").value.trim().padStart(4, "0"),
+      batch: normalizeBatch($("batchInput").value),
       age: calcAge($("batchInput").value, $("deliveryDate").value),
       staff1: "", phone1: "",
       staff2: "", phone2: "",
@@ -453,7 +467,7 @@
   function validate(form) {
     if (!form.farm) return "請選擇場別";
     if (!form.orderDate || !form.deliveryDate) return "請填訂購日期與到貨日期";
-    if (!/^\d{4}$/.test(form.batch)) return "批次請填四碼，例如 1225";
+    if (form.batch && !/^\d{4}$/.test(form.batch)) return "批次請填四碼，例如 1225（產房料沒有批次可空白）";
     if (!form.lines.length) return "請至少填一種料";
     for (var i = 0; i < form.lines.length; i++) {
       var l = form.lines[i];
@@ -545,7 +559,7 @@
         records.map(function (r) {
           return "<tr data-row=\"" + r.row + "\"><td>" + esc(r.deliveryDate) + "</td><td>" +
             esc(r.farm) + "／" + esc(r.barn) + "</td><td>" + esc(r.vendor) + "</td><td>" +
-            esc(r.batch) + "／" + esc(r.age == null ? "" : r.age) + "</td><td>" + esc(r.feedName) +
+            esc(normalizeBatch(r.batch)) + (normalizeBatch(r.batch) || r.age != null ? "／" : "") + esc(r.age == null ? "" : r.age) + "</td><td>" + esc(r.feedName) +
             "</td><td>" + esc(r.qtyT) + "T</td>" +
             '<td><input class="rec-amount" type="number" min="0" value="' + esc(r.amount || "") + '"></td>' +
             '<td><input class="rec-invoice" type="text" value="' + esc(r.invoiceNo || "") + '"></td>' +
