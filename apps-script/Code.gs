@@ -58,6 +58,8 @@ function doPost(e) {
       case 'feedRecords': requireAdmin_(body.token); return jsonOutput_(feedRecords_(body));
       case 'feedSummary': requireAdmin_(body.token); return jsonOutput_(feedSummary_(body));
       case 'updateFeedRecord': requireAdmin_(body.token); return jsonOutput_(updateFeedRecord_(body));
+      case 'getWorkOrder': return jsonOutput_(getWorkOrder_(body));
+      case 'signWorkOrder': return jsonOutput_(signWorkOrder_(body));
       default: return jsonOutput_({ ok: false, error: '未知的 action：' + action });
     }
   } catch (err) {
@@ -830,4 +832,176 @@ function feedMeds_() {
     // 試算表未設定等情況不擋訂料：回空陣列讓網站用內建加藥表
     return { ok: true, meds: [] };
   }
+}
+
+// ---------- 資優水電班 客戶簽名 QR ----------
+// 工單資料在 Google Sheet「最強水電」的「維修工單」分頁（AppSheet 資優水電班），
+// ID 放在指令碼屬性 WORKORDER_SPREADSHEET_ID。第一次使用先執行 setupWorkOrder()。
+// 客戶掃 QR 開 sign.html?wo=<工單編號>&t=<簽名Token>，免登入；
+// Token 每列一組、不可猜測，簽名後不可重簽。簽名頁不顯示金額、無保固欄位。
+
+var SHEET_WORK_ORDERS = '維修工單';
+var WO_SIGN_FOLDER = '資優水電班簽名';
+var WO_HEADERS_REQUIRED = ['工單編號', '日期', '場別', '到達時間', '離開時間',
+  '維修項目', '施工人員', '客戶簽名'];
+var WO_HEADERS_ADDED = ['簽名Token', '簽名時間', '狀態'];
+
+function workOrderSpreadsheet_() {
+  var id = PropertiesService.getScriptProperties().getProperty('WORKORDER_SPREADSHEET_ID');
+  if (!id) {
+    throw new Error('工單簽名尚未設定：請把「最強水電」試算表 ID 加到' +
+      '指令碼屬性 WORKORDER_SPREADSHEET_ID，再執行 setupWorkOrder()');
+  }
+  return SpreadsheetApp.openById(id);
+}
+
+function workOrderSheet_() {
+  var sheet = workOrderSpreadsheet_().getSheetByName(SHEET_WORK_ORDERS);
+  if (!sheet) throw new Error('找不到「' + SHEET_WORK_ORDERS + '」分頁');
+  return sheet;
+}
+
+function newSignToken_() {
+  return Utilities.getUuid().replace(/-/g, '') +
+    Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+}
+
+/**
+ * 工單簽名第一次使用執行一次（可重複執行，不會刪資料）：
+ * - 在「維修工單」分頁補上 簽名Token／簽名時間／狀態 欄（缺哪個補哪個）
+ * - 既有工單列若無 Token，自動補一組；狀態空白者依是否已簽名填 已簽／待簽
+ * 之後 AppSheet 要 Regenerate Structure，新欄位才會出現在 App 裡；
+ * 新工單的簽名Token 初始值請在 AppSheet 設 UNIQUEID()（見 README）。
+ */
+function setupWorkOrder() {
+  var sheet = workOrderSheet_();
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0]
+    .map(function (h) { return String(h).trim(); });
+  WO_HEADERS_ADDED.forEach(function (name) {
+    if (headers.indexOf(name) === -1) {
+      headers.push(name);
+      sheet.getRange(1, headers.length).setValue(name);
+    }
+  });
+  var col = {};
+  headers.forEach(function (h, i) { col[h] = i; });
+  var lastRow = sheet.getLastRow();
+  var filled = 0;
+  if (lastRow > 1) {
+    var values = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    values.forEach(function (row, i) {
+      if (!String(row[col['工單編號']] || '').trim()) return;
+      if (!String(row[col['簽名Token']] || '').trim()) {
+        sheet.getRange(i + 2, col['簽名Token'] + 1).setValue(newSignToken_());
+        filled++;
+      }
+      if (!String(row[col['狀態']] || '').trim()) {
+        var signed = !!String(row[col['客戶簽名']] || '').trim();
+        sheet.getRange(i + 2, col['狀態'] + 1).setValue(signed ? '已簽' : '待簽');
+      }
+    });
+  }
+  return 'setupWorkOrder 完成：簽名Token／簽名時間／狀態欄已就緒，' +
+    '補了 ' + filled + ' 組 Token。請到 AppSheet Regenerate Structure。';
+}
+
+function woCellText_(value, format) {
+  if (value instanceof Date) {
+    return Utilities.formatDate(value, 'Asia/Taipei', format || 'yyyy-MM-dd');
+  }
+  return String(value == null ? '' : value).trim();
+}
+
+// 依工單編號找列並驗證 Token；找不到或 Token 不符一律回同一錯誤，不洩漏工單是否存在。
+function findWorkOrder_(wo, token) {
+  var sheet = workOrderSheet_();
+  var values = sheet.getDataRange().getValues();
+  if (!values.length) throw new Error('工單連結無效，請聯絡施工人員');
+  var headers = values[0].map(function (h) { return String(h).trim(); });
+  var col = {};
+  headers.forEach(function (h, i) { col[h] = i; });
+  WO_HEADERS_REQUIRED.concat(['簽名Token']).forEach(function (name) {
+    if (col[name] === undefined) {
+      throw new Error('工單資料尚未設定完成，請先執行 setupWorkOrder()');
+    }
+  });
+  var id = cleanText_(wo, 100);
+  var given = cleanText_(token, 100);
+  for (var i = 1; i < values.length; i++) {
+    if (String(values[i][col['工單編號']]).trim() !== id) continue;
+    var expected = String(values[i][col['簽名Token']] || '').trim();
+    if (!expected || !given || expected !== given) break;
+    return { sheet: sheet, rowIndex: i + 1, col: col, row: values[i] };
+  }
+  throw new Error('工單連結無效，請聯絡施工人員');
+}
+
+function workOrderDisplay_(found) {
+  var col = found.col, row = found.row;
+  var signedAt = col['簽名時間'] === undefined ? '' :
+    woCellText_(row[col['簽名時間']], 'yyyy-MM-dd HH:mm');
+  var signed = !!String(row[col['客戶簽名']] || '').trim() ||
+    (col['狀態'] !== undefined && String(row[col['狀態']]).trim() === '已簽');
+  // 只回簽名頁要顯示的欄位（場別即客戶名稱；不含金額、無保固）
+  return {
+    id: String(row[col['工單編號']]).trim(),
+    date: woCellText_(row[col['日期']], 'yyyy-MM-dd'),
+    site: woCellText_(row[col['場別']]),
+    arriveTime: woCellText_(row[col['到達時間']], 'HH:mm'),
+    leaveTime: woCellText_(row[col['離開時間']], 'HH:mm'),
+    items: woCellText_(row[col['維修項目']]),
+    worker: woCellText_(row[col['施工人員']]),
+    signed: signed,
+    signedAt: signedAt
+  };
+}
+
+function getWorkOrder_(body) {
+  var found = findWorkOrder_(body.wo, body.token);
+  return { ok: true, workOrder: workOrderDisplay_(found) };
+}
+
+function signFolder_() {
+  var folders = DriveApp.getFoldersByName(WO_SIGN_FOLDER);
+  return folders.hasNext() ? folders.next() : DriveApp.createFolder(WO_SIGN_FOLDER);
+}
+
+function signWorkOrder_(body) {
+  return withLock_(function () {
+    var found = findWorkOrder_(body.wo, body.token);
+    var display = workOrderDisplay_(found);
+    if (display.signed) {
+      throw new Error('這張工單已簽名，不可重簽' +
+        (display.signedAt ? '（簽名時間 ' + display.signedAt + '）' : ''));
+    }
+    var dataUrl = String(body.signature || '');
+    var match = dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+    if (!match || match[1].length < 100) throw new Error('請先在框內簽名再送出');
+    if (match[1].length > 2000000) throw new Error('簽名圖檔太大，請清除後重新簽名');
+
+    var now = new Date();
+    var stamp = Utilities.formatDate(now, 'Asia/Taipei', 'yyyyMMdd-HHmmss');
+    var fileName = '簽名_' + display.id + '_' + stamp + '.png';
+    var blob = Utilities.newBlob(
+      Utilities.base64Decode(match[1]), 'image/png', fileName);
+    var file = signFolder_().createFile(blob);
+
+    // AppSheet Signature 欄位存的是 Drive 檔案路徑/名稱；
+    // 寫入「資料夾/檔名」讓 AppSheet 能對應顯示，另存 URL 備查於簽名時間同列之後不可行，
+    // 故客戶簽名欄寫資料夾路徑，檔案本身在 Drive「資優水電班簽名」資料夾。
+    var col = found.col, sheet = found.sheet, r = found.rowIndex;
+    sheet.getRange(r, col['客戶簽名'] + 1)
+      .setValue(WO_SIGN_FOLDER + '/' + file.getName());
+    if (col['簽名時間'] !== undefined) {
+      sheet.getRange(r, col['簽名時間'] + 1).setValue(now);
+    }
+    if (col['狀態'] !== undefined) {
+      sheet.getRange(r, col['狀態'] + 1).setValue('已簽');
+    }
+    return {
+      ok: true,
+      signedAt: Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd HH:mm')
+    };
+  });
 }
