@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>資優水電班 工單簽名</title>
+<link rel="icon" href="logo.png" type="image/png">
+<link rel="stylesheet" href="sign.css">
+</head>
+<body>
+<header class="sign-header">
+  <img class="logo" src="logo.png" alt="SSB 標誌" height="40">
+  <div>
+    <strong>資優水電班</strong>
+    <span>維修工單簽名確認</span>
+  </div>
+</header>
+
+<main class="sign-main">
+  <p id="demoNote" class="demo-note" hidden>範例模式：這是示範工單，簽名不會送出保存。</p>
+  <p id="loadingNote" class="note">工單載入中…</p>
+  <p id="errorNote" class="note error" hidden></p>
+
+  <section id="workOrderCard" class="card" hidden>
+    <h1>維修工單</h1>
+    <dl class="wo-fields">
+      <div><dt>工單編號</dt><dd id="woId">—</dd></div>
+      <div><dt>日期</dt><dd id="woDate">—</dd></div>
+      <div><dt>場別（客戶）</dt><dd id="woSite">—</dd></div>
+      <div><dt>到達時間</dt><dd id="woArrive">—</dd></div>
+      <div><dt>離開時間</dt><dd id="woLeave">—</dd></div>
+      <div><dt>施工人員</dt><dd id="woWorker">—</dd></div>
+      <div class="wide"><dt>維修項目</dt><dd id="woItems">—</dd></div>
+    </dl>
+  </section>
+
+  <section id="signedCard" class="card signed" hidden>
+    <h2>✓ 已簽名</h2>
+    <p id="signedText">這張工單已完成簽名，不可重簽。如有問題請聯絡施工人員。</p>
+  </section>
+
+  <section id="signCard" class="card" hidden>
+    <h2>客戶簽名</h2>
+    <p class="hint">請在下方框內用手指或滑鼠簽名。</p>
+    <canvas id="signCanvas" width="640" height="280" aria-label="簽名區"></canvas>
+    <div class="sign-actions">
+      <button type="button" id="clearBtn" class="btn secondary">清除重簽</button>
+    </div>
+    <label class="confirm">
+      <input type="checkbox" id="confirmCheck">
+      <span>本人確認以上施工內容無誤</span>
+    </label>
+    <button type="button" id="submitBtn" class="btn primary" disabled>確認送出簽名</button>
+    <p id="submitNote" class="note" hidden></p>
+  </section>
+
+  <section id="successCard" class="card signed" hidden>
+    <h2>✓ 簽名完成</h2>
+    <p id="successText">感謝您的確認。</p>
+  </section>
+</main>
+
+<script src="config.js"></script>
+<script src="sign.js"></script>
+</body>
+</html>
