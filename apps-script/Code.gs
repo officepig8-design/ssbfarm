@@ -683,8 +683,15 @@ function feedSheet_() {
   return sheet;
 }
 
+// 批次選填（產房料可能沒有批次）：空白保持空白，不寫 0000
+function normalizeBatch_(batch) {
+  var b = String(batch == null ? '' : batch).trim();
+  if (!b || b === '0000') return '';
+  return /^\d{1,4}$/.test(b) ? b.padStart(4, '0') : b.slice(0, 4);
+}
+
 function feedDuplicateKey_(orderDate, farm, vendor, batch, feedName, qtyT) {
-  return [orderDate, farm, vendor, batch, feedName, qtyT].join('|');
+  return [orderDate, farm, vendor, normalizeBatch_(batch), feedName, qtyT].join('|');
 }
 
 function saveFeedOrder_(body) {
@@ -699,7 +706,7 @@ function saveFeedOrder_(body) {
       var v = values[i];
       existing[feedDuplicateKey_(
         v[0] instanceof Date ? Utilities.formatDate(v[0], 'Asia/Taipei', 'yyyy-MM-dd') : String(v[0]),
-        String(v[2]), String(v[5]), String(v[6]).padStart(4, '0'),
+        String(v[2]), String(v[5]), normalizeBatch_(v[6]),
         String(v[8]), Number(v[10]))] = true;
     }
     var rows = records.map(function (r) {
@@ -713,8 +720,8 @@ function saveFeedOrder_(body) {
       return [
         cleanText_(r.orderDate, 10), cleanText_(r.deliveryDate, 10),
         cleanText_(r.farm, 50), cleanText_(r.barn, 20), cleanText_(r.stage, 10),
-        cleanText_(r.vendor, 20), cleanText_(r.batch, 4),
-        r.age == null ? '' : Number(r.age),
+        cleanText_(r.vendor, 20), normalizeBatch_(r.batch),
+        normalizeBatch_(r.batch) && r.age != null ? Number(r.age) : '',
         cleanText_(r.feedName, 80), cleanText_(r.spec, 20), qtyT, kg,
         amount, amount === '' || !kg ? '' : amount / kg,
         cleanText_(r.medSummary, 500), cleanText_(r.note, 200),
@@ -726,7 +733,7 @@ function saveFeedOrder_(body) {
     });
     var dup = rows.some(function (row) {
       return existing[feedDuplicateKey_(row[0], row[2], row[5],
-        String(row[6]).padStart(4, '0'), row[8], row[10])];
+        normalizeBatch_(row[6]), row[8], row[10])];
     });
     if (dup && !body.force) return { ok: true, duplicate: true, saved: 0 };
     sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, FEED_HEADERS.length)
@@ -750,7 +757,7 @@ function readFeedRecords_() {
       row: i + 1,
       orderDate: dateText(v[0]), deliveryDate: dateText(v[1]),
       farm: String(v[2]), barn: String(v[3]), stage: String(v[4]),
-      vendor: String(v[5]), batch: String(v[6]).padStart(4, '0'),
+      vendor: String(v[5]), batch: normalizeBatch_(v[6]),
       age: v[7] === '' ? null : Number(v[7]),
       feedName: String(v[8]), spec: String(v[9]),
       qtyT: Number(v[10]) || 0, kg: Number(v[11]) || 0,
