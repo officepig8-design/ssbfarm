@@ -6,8 +6,28 @@
   "use strict";
 
   var VENDORS = ["旭順", "久毅", "新農科", "國興"];
+  var FEED_TYPES = ["母前料", "母後料", "哺乳料（順）", "哺乳料", "保育料", "肉豬料"];
   var SPECS = ["粉/散", "3.5粒/散", "粒/散", "粉", "粒", "散"];
   var BARNS = ["保育舍", "肉豬舍", "母豬舍", "分娩舍", "配種舍", "其他舍別"];
+  var DEFAULT_OPTIONS = { feedTypes: FEED_TYPES, specs: SPECS, barns: BARNS };
+
+  // 試算表「訂料選項」回傳 -> 下拉選項；任一類別空白就用內建預設（不讓選單變空）
+  function normalizeOptions(data) {
+    var src = (data && data.options) || data || {};
+    function clean(list, fallback) {
+      var seen = {}, out = [];
+      (Array.isArray(list) ? list : []).forEach(function (v) {
+        var t = String(v == null ? "" : v).trim();
+        if (t && !seen[t]) { seen[t] = true; out.push(t); }
+      });
+      return out.length ? out : fallback.slice();
+    }
+    return {
+      feedTypes: clean(src.feedTypes, FEED_TYPES),
+      specs: clean(src.specs, SPECS),
+      barns: clean(src.barns, BARNS),
+    };
+  }
   var FALLBACK_FARMS = ["青山場", "寶田畜牧場", "裕良行牧場", "萬福畜牧場", "辜文政畜牧場",
     "鄉福畜牧場", "簡秉豐畜牧場", "郭榮達畜牧場", "黃楷臣畜牧場", "黃芮畤牧場",
     "順良行牧場", "邱家洪畜牧場", "陳秋霞畜牧場", "易畜牧場"];
@@ -148,7 +168,8 @@
     calcAge: calcAge, weekdayText: weekdayText, templateType: templateType,
     lookupMeds: lookupMeds, normalizeMedRows: normalizeMedRows,
     medSummary: medSummary, inferBarn: inferBarn,
-    stageOfBarn: stageOfBarn, duplicateKey: duplicateKey,
+    stageOfBarn: stageOfBarn, duplicateKey: duplicateKey, normalizeOptions: normalizeOptions,
+    DEFAULT_OPTIONS: DEFAULT_OPTIONS,
     findDuplicates: findDuplicates, VENDORS: VENDORS, FALLBACK_FARMS: FALLBACK_FARMS,
   };
   if (typeof module !== "undefined") { module.exports = logic; }
@@ -160,6 +181,8 @@
   var DEMO = !API_URL;
   var MEDS = window.SSBFARM_FEED_MEDS || []; // 內建備援，試算表有資料時會被取代
   var medsSource = "內建";
+  var OPTIONS = normalizeOptions(null); // 內建備援，試算表有資料時取代
+  var optionsSource = "內建";
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -217,6 +240,54 @@
     refresh();
   }
 
+  function optionTags(list, selected, placeholder) {
+    var items = list.slice();
+    if (selected && items.indexOf(selected) === -1) items.push(selected);
+    return (placeholder ? '<option value="">' + placeholder + "</option>" : "") +
+      items.map(function (v) {
+        return '<option value="' + esc(v) + '"' +
+          (v === selected ? " selected" : "") + ">" + esc(v) + "</option>";
+      }).join("");
+  }
+
+  function showOptionsSource() {
+    var el = $("optionsSourceNote");
+    if (el) el.textContent = "選項來源：" + optionsSource +
+      (optionsSource === "試算表"
+        ? "（料別／規格／舍別在「飼料記錄管理」訂料選項分頁改完，重新整理本頁就會更新）"
+        : "（試算表訂料選項尚無資料，先用網站內建版）");
+  }
+
+  // 選項優先讀試算表「訂料選項」（施慧情可自己改），讀不到用內建預設
+  async function loadOptions() {
+    if (DEMO) { showOptionsSource(); return; }
+    try {
+      var data = await apiPost("feedOptions", {});
+      var o = data.options || {};
+      if ((o.feedTypes || []).length || (o.specs || []).length || (o.barns || []).length) {
+        OPTIONS = normalizeOptions(data);
+        optionsSource = "試算表";
+        // 重建既有明細列與管理舍別選單，保留已選值
+        Array.prototype.forEach.call(document.querySelectorAll(".feed-line"), function (div) {
+          var name = div.querySelector(".line-name").value;
+          var spec = div.querySelector(".line-spec").value;
+          var barn = div.querySelector(".line-barn").value;
+          div.querySelector(".line-name").innerHTML = optionTags(OPTIONS.feedTypes, name, "請選擇");
+          div.querySelector(".line-spec").innerHTML = optionTags(OPTIONS.specs, spec, "");
+          div.querySelector(".line-barn").innerHTML = optionTags(OPTIONS.barns, barn, "請選擇");
+        });
+        var adminBarn = $("adminBarn").value;
+        $("adminBarn").innerHTML = '<option value="">全部舍別</option>' +
+          OPTIONS.barns.map(function (b) {
+            return '<option value="' + esc(b) + '"' +
+              (b === adminBarn ? " selected" : "") + ">" + esc(b) + "</option>";
+          }).join("");
+      }
+    } catch (e) { /* 後端未更新或讀取失敗：維持內建選項 */ }
+    showOptionsSource();
+    refresh();
+  }
+
   async function loadFarms() {
     fillFarms(FALLBACK_FARMS);
     if (DEMO) return;
@@ -236,17 +307,15 @@
     var div = document.createElement("div");
     div.className = "feed-line";
     div.innerHTML =
-      '<label>品名／料別<input class="line-name" type="text" placeholder="例如：哺乳料（順）、母前料" value="' + esc(values.name || "") + '"></label>' +
+      '<label>品名／料別<select class="line-name">' +
+        optionTags(OPTIONS.feedTypes, values.name || "", "請選擇") + "</select></label>" +
       '<label>規格<select class="line-spec">' +
-        SPECS.map(function (s) {
-          return '<option' + (s === values.spec ? " selected" : "") + ">" + s + "</option>";
-        }).join("") + "</select></label>" +
+        optionTags(OPTIONS.specs, values.spec || "", "") + "</select></label>" +
       '<label>數量（T）<input class="line-qty" type="number" min="0" step="0.1" value="' + esc(values.qtyT || "") + '"></label>' +
       '<label>加藥內容／週次<input class="line-med" type="text" placeholder="旭順/久毅填週次" value="' + esc(values.medNote || "") + '"></label>' +
       '<label>注意事項／下桶位置<input class="line-note" type="text" placeholder="例如：下母前桶、A、B桶各下1T" value="' + esc(values.note || "") + '"></label>' +
       '<label class="line-barn-wrap">舍別（存記錄用）<select class="line-barn">' +
-        '<option value="">請選擇</option>' +
-        BARNS.map(function (b) { return "<option>" + b + "</option>"; }).join("") +
+        optionTags(OPTIONS.barns, values.barn || "", "請選擇") +
       "</select></label>" +
       '<button type="button" class="secondary-button remove-line">刪除這列</button>';
     div.querySelector(".remove-line").addEventListener("click", function () {
@@ -521,6 +590,7 @@
   addLine();
   loadFarms().then(refresh);
   loadMeds();
+  loadOptions();
   ["farmSelect", "vendorSelect", "orderDate", "deliveryDate", "batchInput",
    "medMode", "medWeek",
    "manualCompany", "manualSelf"].forEach(function (id) {
