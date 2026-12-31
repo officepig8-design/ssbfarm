@@ -69,3 +69,10 @@ input[readonly] { background: #eef7fc; font-weight: 700; }
 }
 
 .logo { border-radius: 10px; background: #fff; width: auto; height: 40px; object-fit: contain; padding: 2px 6px; }
+.top-grid { grid-template-columns: 1fr 1fr; }
+.feed-line { grid-template-columns: 1.4fr .8fr .6fr 1.1fr .8fr .8fr 1.4fr auto; }
+.feed-line .line-spec { margin-top: 6px; }
+@media (max-width: 760px) {
+  .top-grid { grid-template-columns: 1fr 1fr; }
+  .feed-line { grid-template-columns: 1fr 1fr; }
+}

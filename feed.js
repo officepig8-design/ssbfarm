@@ -144,7 +144,7 @@
 
   // 舍別/階段判定：母後桶與 A/B 桶需人工確認（needsPrompt）
   function inferBarn(line) {
-    var note = String(line.note || ""), feed = String(line.name || "");
+    var note = String(line.note || ""), feed = String(line.name || "") + String(line.feedType || "");
     if (note.indexOf("母前桶") !== -1 || feed.indexOf("母前") !== -1) {
       return { barn: "母豬舍", stage: "母豬", needsPrompt: false };
     }
@@ -268,7 +268,7 @@
     var el = $("optionsSourceNote");
     if (el) el.textContent = "選項來源：" + optionsSource +
       (optionsSource === "試算表"
-        ? "（料別／規格／舍別在「飼料記錄管理」訂料選項分頁改完，重新整理本頁就會更新）"
+        ? "（料別／規格在「飼料記錄管理」訂料選項分頁改完，重新整理本頁就會更新）"
         : "（試算表訂料選項尚無資料，先用網站內建版）");
   }
 
@@ -283,12 +283,10 @@
         optionsSource = "試算表";
         // 重建既有明細列與管理舍別選單，保留已選值
         Array.prototype.forEach.call(document.querySelectorAll(".feed-line"), function (div) {
-          var name = div.querySelector(".line-name").value;
+          var feedType = div.querySelector(".line-feed-type").value;
           var spec = div.querySelector(".line-spec").value;
-          var barn = div.querySelector(".line-barn").value;
-          div.querySelector(".line-name").innerHTML = optionTags(OPTIONS.feedTypes, name, "請選擇");
-          div.querySelector(".line-spec").innerHTML = optionTags(OPTIONS.specs, spec, "");
-          div.querySelector(".line-barn").innerHTML = optionTags(OPTIONS.barns, barn, "請選擇");
+          div.querySelector(".line-feed-type").innerHTML = optionTags(OPTIONS.feedTypes, feedType, "請選擇");
+          div.querySelector(".line-spec").innerHTML = optionTags(OPTIONS.specs, spec, "規格");
         });
         var adminBarn = $("adminBarn").value;
         $("adminBarn").innerHTML = '<option value="">全部舍別</option>' +
@@ -321,17 +319,18 @@
     var div = document.createElement("div");
     div.className = "feed-line";
     div.innerHTML =
-      '<label>品名／料別<select class="line-name">' +
-        optionTags(OPTIONS.feedTypes, values.name || "", "請選擇") + "</select></label>" +
-      '<label>規格<select class="line-spec">' +
-        optionTags(OPTIONS.specs, values.spec || "", "") + "</select></label>" +
+      '<label>品名<input class="line-name" type="text" placeholder="例如：母前料" value="' + esc(values.name || "") + '"></label>' +
+      '<label>批次<input class="line-batch" type="text" inputmode="numeric" maxlength="4" placeholder="沒有就空白" value="' + esc(values.batch || "") + '"></label>' +
+      '<label>日齡<input class="line-age" type="text" readonly placeholder="自動算"></label>' +
+      '<label>料別<select class="line-feed-type">' +
+        optionTags(OPTIONS.feedTypes, values.feedType || "", "請選擇") + "</select>" +
+        '<select class="line-spec" aria-label="規格">' +
+        optionTags(OPTIONS.specs, values.spec || "", "規格") + "</select></label>" +
       '<label>數量（T，手打）<input class="line-qty" type="text" inputmode="decimal" placeholder="例如 2.5" value="' + esc(values.qtyT || "") + '"></label>' +
-      '<label>加藥內容／週次<input class="line-med" type="text" placeholder="旭順/久毅填週次" value="' + esc(values.medNote || "") + '"></label>' +
+      '<label>加藥週<select class="line-med-week">' +
+        optionTags(["第一週", "第二週", "第三週", "第四週"], values.medWeek || "", "—") + "</select></label>" +
       '<label>注意事項／下桶位置<input class="line-note" type="text" placeholder="例如：下母前桶、A、B桶各下1T" value="' + esc(values.note || "") + '"></label>' +
-      '<label class="line-barn-wrap">舍別（存記錄用）<select class="line-barn">' +
-        optionTags(OPTIONS.barns, values.barn || "", "請選擇") +
-      "</select></label>" +
-      '<button type="button" class="secondary-button remove-line">刪除這列</button>';
+      '<button type="button" class="secondary-button remove-line">刪除</button>';
     div.querySelector(".remove-line").addEventListener("click", function () {
       div.remove(); refresh();
     });
@@ -342,33 +341,36 @@
   }
 
   function readForm() {
+    var deliveryDate = $("deliveryDate").value;
     var lines = Array.prototype.map.call(
       document.querySelectorAll(".feed-line"), function (div) {
+        var batch = normalizeBatch(div.querySelector(".line-batch").value);
         return {
           name: div.querySelector(".line-name").value.trim(),
+          batch: batch,
+          age: calcAge(batch, deliveryDate),
+          feedType: div.querySelector(".line-feed-type").value,
           spec: div.querySelector(".line-spec").value,
           qtyT: parseQty(div.querySelector(".line-qty").value),
-          medNote: div.querySelector(".line-med").value.trim(),
+          medWeek: div.querySelector(".line-med-week").value,
+          medNote: div.querySelector(".line-med-week").value,
           note: div.querySelector(".line-note").value.trim(),
-          barn: div.querySelector(".line-barn").value,
           _div: div,
         };
-      }).filter(function (l) { return l.name || l.qtyT > 0; });
+      }).filter(function (l) { return l.name || l.feedType || l.qtyT > 0; });
     return {
       farm: $("farmSelect").value,
       vendor: $("vendorSelect").value,
       orderDate: $("orderDate").value,
-      deliveryDate: $("deliveryDate").value,
-      batch: normalizeBatch($("batchInput").value),
-      age: calcAge($("batchInput").value, $("deliveryDate").value),
+      deliveryDate: deliveryDate,
       staff1: "", phone1: "",
       staff2: "", phone2: "",
-      medMode: $("medMode").value, medWeek: $("medWeek").value,
+      medMode: $("medMode").value,
       lines: lines,
     };
   }
 
-  function currentMeds(form) {
+  function currentMeds(form, line) {
     if (templateType(form.vendor) !== "B") return { company: [], self: [] };
     if (form.medMode === "manual") {
       function parse(text) {
@@ -380,10 +382,10 @@
       }
       return { company: parse($("manualCompany").value), self: parse($("manualSelf").value) };
     }
-    var first = form.lines[0] || {};
+    var l = line || form.lines[0] || {};
     return lookupMeds(MEDS, {
-      vendor: form.vendor, age: form.age,
-      feedName: first.name || "", week: form.medWeek,
+      vendor: form.vendor, age: l.age,
+      feedName: (l.feedType || "") + (l.name || ""), week: l.medWeek,
     });
   }
 
@@ -397,68 +399,67 @@
         "<tr><th>訂購日期</th><th>批次</th><th class=\"red\">日齡</th><th>品名</th>" +
         '<th class="red">貨品規格</th><th>訂購數量</th><th>到貨日期</th><th>加藥內容</th><th>注意事項</th></tr>' +
         form.lines.map(function (l) {
-          return "<tr><td>" + esc(weekdayText(form.orderDate)) + "</td><td>" + esc(form.batch) +
-            "</td><td>" + esc(form.age == null ? "" : form.age) + "</td><td>" + esc(l.name) +
+          return "<tr><td>" + esc(weekdayText(form.orderDate)) + "</td><td>" + esc(l.batch) +
+            "</td><td>" + esc(l.age == null ? "" : l.age) + "</td><td>" + esc(l.name || l.feedType) +
             "</td><td>" + esc(l.spec) + "</td><td>" + esc(l.qtyT) + "T</td><td>" +
             esc(weekdayText(form.deliveryDate)) + "</td><td>" + esc(l.medNote) +
             "</td><td>" + esc(l.note) + "</td></tr>";
         }).join("") + "</table></div>";
     } else {
-      var med = currentMeds(form);
-      var first = form.lines[0] || {};
-      var maxRows = Math.max(med.company.length, med.self.length, 1);
-      var medRows = "";
-      for (var i = 0; i < maxRows; i++) {
-        var c = med.company[i] || {}, s = med.self[i] || {};
-        medRows += "<tr><td>" + esc(c.name || "") + "</td><td>" + esc(c.dose == null ? "" : c.dose) +
-          "</td><td>" + esc(s.name || "") + "</td><td>" + esc(s.dose == null ? "" : s.dose) + "</td></tr>";
-      }
+      var lineRows = form.lines.map(function (l) {
+        return "<tr><td>" + esc(l.batch) + "</td><td>" + esc(l.age == null ? "" : l.age) +
+          "</td><td>" + esc(l.feedType || l.name) + "</td><td>" + esc(l.spec) +
+          "</td><td>" + esc(l.qtyT) + "T</td><td>" + esc(l.medWeek) +
+          "</td><td>" + esc(l.note) + "</td></tr>";
+      }).join("");
+      var medSections = (form.medMode === "manual" ? [null] : form.lines).map(function (l) {
+        var med = currentMeds(form, l || undefined);
+        var maxRows = Math.max(med.company.length, med.self.length, 1);
+        var rows = "";
+        for (var i = 0; i < maxRows; i++) {
+          var c = med.company[i] || {}, s2 = med.self[i] || {};
+          rows += "<tr><td>" + esc(c.name || "") + "</td><td>" + esc(c.dose == null ? "" : c.dose) +
+            "</td><td>" + esc(s2.name || "") + "</td><td>" + esc(s2.dose == null ? "" : s2.dose) + "</td></tr>";
+        }
+        var label = l ? "加藥（" + esc(l.feedType || l.name) +
+          (l.batch ? "／批次" + esc(l.batch) : "") + "）" : "加藥";
+        return '<tr class="med-head"><td colspan="4">' + label + "</td></tr>" +
+          '<tr class="med-head"><td colspan="2">公司加</td><td colspan="2">自備加</td></tr>' + rows;
+      }).join("");
       html = '<div class="order-form"><h3>' + esc(form.vendor) + "訂貨單</h3><table>" +
         "<tr><td>場別</td><td>" + esc(form.farm) + "</td><td>飼料廠</td><td>" + esc(form.vendor) + "</td></tr>" +
         "<tr><td>訂料日期</td><td>" + esc(weekdayText(form.orderDate)) + "</td><td>到料日期</td><td>" + esc(weekdayText(form.deliveryDate)) + "</td></tr>" +
-        "<tr><td>批次</td><td>" + esc(form.batch) + "</td><td>日齡</td><td>" + esc(form.age == null ? "" : form.age) + "</td></tr>" +
-        "<tr><td>料別</td><td>" + esc(first.name || "") + "</td><td>規格</td><td>" + esc(first.spec || "") + "</td></tr>" +
-        "<tr><td>數量</td><td>" + esc(first.qtyT || "") + "T</td><td>備註</td><td>" + esc(first.note || "") + "</td></tr>" +
-        '<tr class="med-head"><td colspan="4">加藥</td></tr>' +
-        '<tr class="med-head"><td colspan="2">公司加</td><td colspan="2">自備加</td></tr>' +
-        medRows + "</table></div>";
+        "</table><table>" +
+        "<tr><th>批次</th><th>日齡</th><th>料別</th><th>規格</th><th>數量</th><th>加藥週</th><th>備註</th></tr>" +
+        lineRows + "</table><table>" + medSections + "</table></div>";
     }
     $("orderPreview").innerHTML = html;
   }
 
   function refresh() {
     var form = readForm();
-    $("ageInput").value = form.age == null ? "" : form.age;
-    $("manualMeds").hidden = !(templateType(form.vendor) === "B" && form.medMode === "manual");
-    // 舍別自動判定（人工選過的不覆蓋）
     form.lines.forEach(function (l) {
-      var inferred = inferBarn(l);
-      var wrap = l._div.querySelector(".line-barn-wrap");
-      if (!l.barn && inferred.barn) {
-        l._div.querySelector(".line-barn").value = inferred.barn;
-        l.barn = inferred.barn;
-      }
-      wrap.classList.toggle("barn-warn", !l.barn);
-      wrap.firstChild.textContent = "舍別（存記錄用）" +
-        (!l.barn && inferred.reason ? "—" + inferred.reason : "");
+      l._div.querySelector(".line-age").value = l.age == null ? "" : l.age;
     });
+    $("manualMeds").hidden = !(templateType(form.vendor) === "B" && form.medMode === "manual");
     renderPreview(form);
   }
 
   function buildRecords(form) {
-    var med = currentMeds(form);
-    var summary = templateType(form.vendor) === "B" ? medSummary(med) : "";
     return form.lines.map(function (l) {
       var inferred = inferBarn(l);
-      var barn = l.barn || inferred.barn;
+      var barn = inferred.barn || "";
+      var summary = templateType(form.vendor) === "B"
+        ? medSummary(currentMeds(form, l)) : "";
       return {
         orderDate: form.orderDate, deliveryDate: form.deliveryDate,
         farm: form.farm, barn: barn,
         stage: inferred.stage || stageOfBarn(barn),
-        vendor: form.vendor, batch: form.batch, age: form.age,
-        feedName: l.name, spec: l.spec, qtyT: l.qtyT, kg: Math.round(l.qtyT * 1000),
+        vendor: form.vendor, batch: l.batch, age: l.age,
+        feedName: l.name || l.feedType, spec: l.spec, qtyT: l.qtyT,
+        kg: Math.round(l.qtyT * 1000),
         amount: "", invoiceNo: "",
-        medSummary: summary || l.medNote, note: l.note,
+        medSummary: summary || l.medWeek, note: l.note,
         staff: [form.staff1, form.staff2].filter(Boolean).join("、"),
       };
     });
@@ -467,12 +468,15 @@
   function validate(form) {
     if (!form.farm) return "請選擇場別";
     if (!form.orderDate || !form.deliveryDate) return "請填訂購日期與到貨日期";
-    if (form.batch && !/^\d{4}$/.test(form.batch)) return "批次請填四碼，例如 1225（產房料沒有批次可空白）";
     if (!form.lines.length) return "請至少填一種料";
     for (var i = 0; i < form.lines.length; i++) {
       var l = form.lines[i];
-      if (!l.name || !(l.qtyT > 0)) return "飼料明細每一列都要填品名和數量";
-      if (!l.barn) return "「" + l.name + "」請先選舍別（" + (inferBarn(l).reason || "存記錄用") + "）";
+      if (l.batch && !/^\d{4}$/.test(l.batch)) {
+        return "批次請填四碼，例如 1225（產房料沒有批次可空白）";
+      }
+      if (!(l.name || l.feedType) || !(l.qtyT > 0)) {
+        return "飼料明細每一列都要填品名／料別和數量";
+      }
     }
     return "";
   }
@@ -605,9 +609,8 @@
   loadFarms().then(refresh);
   loadMeds();
   loadOptions();
-  ["farmSelect", "vendorSelect", "orderDate", "deliveryDate", "batchInput",
-   "medMode", "medWeek",
-   "manualCompany", "manualSelf"].forEach(function (id) {
+  ["farmSelect", "vendorSelect", "orderDate", "deliveryDate",
+   "medMode", "manualCompany", "manualSelf"].forEach(function (id) {
     $(id).addEventListener("input", refresh);
     $(id).addEventListener("change", refresh);
   });

@@ -27,7 +27,7 @@
   <section class="panel">
     <h2>訂料輸入</h2>
     <p class="hint">打一次資料，自動生成訂貨單；傳給飼料廠後按「存入飼料進貨記錄」，不用再複製到 Excel。</p>
-    <div class="form-grid">
+    <div class="form-grid top-grid">
       <label>場別（客戶名稱）
         <select id="farmSelect"></select>
       </label>
@@ -43,23 +43,10 @@
       <label>到貨日期
         <input id="deliveryDate" type="date">
       </label>
-      <label>批次（四碼，例如 1225；產房料沒有批次可空白）
-        <input id="batchInput" type="text" inputmode="numeric" maxlength="4" placeholder="沒有批次就空白">
-      </label>
-      <label>日齡（自動：到貨日期－批次＋28）
-        <input id="ageInput" type="text" readonly placeholder="有批次才自動算，沒有批次空白">
-      </label>
       <label>加藥模式（新農科／國興）
         <select id="medMode">
           <option value="auto">自動（依日齡／料別跳加藥）</option>
           <option value="manual">手動（自己填加藥明細）</option>
-        </select>
-      </label>
-      <label>加藥週（母前／母後料用）
-        <select id="medWeek">
-          <option value="">—</option>
-          <option>第一週</option><option>第二週</option>
-          <option>第三週</option><option>第四週</option>
         </select>
       </label>
     </div>
