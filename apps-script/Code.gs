@@ -847,7 +847,7 @@ var WO_SIGN_FOLDER = '資優水電班簽名';
 var WO_HEADERS_REQUIRED = ['工單編號', '日期', '場別', '到達時間', '離開時間',
   '維修項目', '施工人員', '客戶簽名'];
 var WO_HEADERS_ADDED = ['簽名Token', '簽名時間', '狀態',
-  'LINE抵達通知', 'LINE離場通知'];
+  'LINE抵達通知', 'LINE離場通知', '簽名連結'];
 
 function workOrderSpreadsheet_() {
   var id = PropertiesService.getScriptProperties().getProperty('WORKORDER_SPREADSHEET_ID');
@@ -871,8 +871,9 @@ function newSignToken_() {
 
 /**
  * 工單簽名第一次使用執行一次（可重複執行，不會刪資料）：
- * - 在「維修工單」分頁補上 簽名Token／簽名時間／狀態 欄（缺哪個補哪個）
+ * - 在「維修工單」分頁補上 簽名Token／簽名時間／狀態／簽名連結 等欄（缺哪個補哪個）
  * - 既有工單列若無 Token，自動補一組；狀態空白者依是否已簽名填 已簽／待簽
+ * - 已簽名但簽名連結空白者，依客戶簽名欄的檔名到 Drive 找檔案補上連結
  * 之後 AppSheet 要 Regenerate Structure，新欄位才會出現在 App 裡；
  * 新工單的簽名Token 初始值請在 AppSheet 設 UNIQUEID()（見 README）。
  */
@@ -903,9 +904,19 @@ function setupWorkOrder() {
         var signed = !!String(row[col['客戶簽名']] || '').trim();
         sheet.getRange(i + 2, col['狀態'] + 1).setValue(signed ? '已簽' : '待簽');
       }
+      // 已簽名但簽名連結空白：依客戶簽名欄檔名到 Drive 補連結（試算表可直接點開看簽名）
+      var signPath = String(row[col['客戶簽名']] || '').trim();
+      if (signPath && !String(row[col['簽名連結']] || '').trim() &&
+          typeof DriveApp.getFilesByName === 'function') {
+        var fileName = signPath.split('/').pop();
+        var files = DriveApp.getFilesByName(fileName);
+        if (files.hasNext()) {
+          sheet.getRange(i + 2, col['簽名連結'] + 1).setValue(files.next().getUrl());
+        }
+      }
     });
   }
-  return 'setupWorkOrder 完成：簽名Token／簽名時間／狀態／LINE通知欄已就緒，' +
+  return 'setupWorkOrder 完成：簽名Token／簽名時間／狀態／LINE通知／簽名連結欄已就緒，' +
     '補了 ' + filled + ' 組 Token。請到 AppSheet Regenerate Structure。';
 }
 
@@ -991,12 +1002,17 @@ function signWorkOrder_(body) {
       Utilities.base64Decode(match[1]), 'image/png', fileName);
     var file = signFolder_().createFile(blob);
 
-    // AppSheet Signature 欄位存的是 Drive 檔案路徑/名稱；
-    // 寫入「資料夾/檔名」讓 AppSheet 能對應顯示，另存 URL 備查於簽名時間同列之後不可行，
-    // 故客戶簽名欄寫資料夾路徑，檔案本身在 Drive「資優水電班簽名」資料夾。
+    // 客戶簽名欄寫「資料夾/檔名」相對路徑，AppSheet Signature 欄位才能對應顯示；
+    // 簽名連結欄另外寫 Drive URL，試算表上可直接點開/預覽簽名圖。
     var col = found.col, sheet = found.sheet, r = found.rowIndex;
     sheet.getRange(r, col['客戶簽名'] + 1)
       .setValue(WO_SIGN_FOLDER + '/' + file.getName());
+    if (col['簽名連結'] === undefined) {
+      // 尚未跑新版 setupWorkOrder 時自動補欄，避免簽名連結遺失
+      col['簽名連結'] = sheet.getLastColumn();
+      sheet.getRange(1, col['簽名連結'] + 1).setValue('簽名連結');
+    }
+    sheet.getRange(r, col['簽名連結'] + 1).setValue(file.getUrl());
     if (col['簽名時間'] !== undefined) {
       sheet.getRange(r, col['簽名時間'] + 1).setValue(now);
     }
