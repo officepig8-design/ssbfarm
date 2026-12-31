@@ -144,7 +144,7 @@
 
   // 舍別/階段判定：母後桶與 A/B 桶需人工確認（needsPrompt）
   function inferBarn(line) {
-    var note = String(line.note || ""), feed = String(line.name || "") + String(line.feedType || "");
+    var note = String(line.note || ""), feed = String(line.feedType || line.name || "");
     if (note.indexOf("母前桶") !== -1 || feed.indexOf("母前") !== -1) {
       return { barn: "母豬舍", stage: "母豬", needsPrompt: false };
     }
@@ -286,7 +286,7 @@
           var feedType = div.querySelector(".line-feed-type").value;
           var spec = div.querySelector(".line-spec").value;
           div.querySelector(".line-feed-type").innerHTML = optionTags(OPTIONS.feedTypes, feedType, "請選擇");
-          div.querySelector(".line-spec").innerHTML = optionTags(OPTIONS.specs, spec, "規格");
+          div.querySelector(".line-spec").innerHTML = optionTags(OPTIONS.specs, spec, "請選擇");
         });
         var adminBarn = $("adminBarn").value;
         $("adminBarn").innerHTML = '<option value="">全部舍別</option>' +
@@ -319,13 +319,12 @@
     var div = document.createElement("div");
     div.className = "feed-line";
     div.innerHTML =
-      '<label>品名<input class="line-name" type="text" placeholder="例如：母前料" value="' + esc(values.name || "") + '"></label>' +
       '<label>批次<input class="line-batch" type="text" inputmode="numeric" maxlength="4" placeholder="沒有就空白" value="' + esc(values.batch || "") + '"></label>' +
       '<label>日齡<input class="line-age" type="text" readonly placeholder="自動算"></label>' +
       '<label>料別<select class="line-feed-type">' +
-        optionTags(OPTIONS.feedTypes, values.feedType || "", "請選擇") + "</select>" +
-        '<select class="line-spec" aria-label="規格">' +
-        optionTags(OPTIONS.specs, values.spec || "", "規格") + "</select></label>" +
+        optionTags(OPTIONS.feedTypes, values.feedType || values.name || "", "請選擇") + "</select></label>" +
+      '<label>規格<select class="line-spec">' +
+        optionTags(OPTIONS.specs, values.spec || "", "請選擇") + "</select></label>" +
       '<label>數量（T，手打）<input class="line-qty" type="text" inputmode="decimal" placeholder="例如 2.5" value="' + esc(values.qtyT || "") + '"></label>' +
       '<label>加藥週<select class="line-med-week">' +
         optionTags(["第一週", "第二週", "第三週", "第四週"], values.medWeek || "", "—") + "</select></label>" +
@@ -346,7 +345,6 @@
       document.querySelectorAll(".feed-line"), function (div) {
         var batch = normalizeBatch(div.querySelector(".line-batch").value);
         return {
-          name: div.querySelector(".line-name").value.trim(),
           batch: batch,
           age: calcAge(batch, deliveryDate),
           feedType: div.querySelector(".line-feed-type").value,
@@ -357,7 +355,7 @@
           note: div.querySelector(".line-note").value.trim(),
           _div: div,
         };
-      }).filter(function (l) { return l.name || l.feedType || l.qtyT > 0; });
+      }).filter(function (l) { return l.feedType || l.qtyT > 0; });
     return {
       farm: $("farmSelect").value,
       vendor: $("vendorSelect").value,
@@ -385,7 +383,7 @@
     var l = line || form.lines[0] || {};
     return lookupMeds(MEDS, {
       vendor: form.vendor, age: l.age,
-      feedName: (l.feedType || "") + (l.name || ""), week: l.medWeek,
+      feedName: l.feedType || "", week: l.medWeek,
     });
   }
 
@@ -400,7 +398,7 @@
         '<th class="red">貨品規格</th><th>訂購數量</th><th>到貨日期</th><th>加藥內容</th><th>注意事項</th></tr>' +
         form.lines.map(function (l) {
           return "<tr><td>" + esc(weekdayText(form.orderDate)) + "</td><td>" + esc(l.batch) +
-            "</td><td>" + esc(l.age == null ? "" : l.age) + "</td><td>" + esc(l.name || l.feedType) +
+            "</td><td>" + esc(l.age == null ? "" : l.age) + "</td><td>" + esc(l.feedType) +
             "</td><td>" + esc(l.spec) + "</td><td>" + esc(l.qtyT) + "T</td><td>" +
             esc(weekdayText(form.deliveryDate)) + "</td><td>" + esc(l.medNote) +
             "</td><td>" + esc(l.note) + "</td></tr>";
@@ -408,7 +406,7 @@
     } else {
       var lineRows = form.lines.map(function (l) {
         return "<tr><td>" + esc(l.batch) + "</td><td>" + esc(l.age == null ? "" : l.age) +
-          "</td><td>" + esc(l.feedType || l.name) + "</td><td>" + esc(l.spec) +
+          "</td><td>" + esc(l.feedType) + "</td><td>" + esc(l.spec) +
           "</td><td>" + esc(l.qtyT) + "T</td><td>" + esc(l.medWeek) +
           "</td><td>" + esc(l.note) + "</td></tr>";
       }).join("");
@@ -421,7 +419,7 @@
           rows += "<tr><td>" + esc(c.name || "") + "</td><td>" + esc(c.dose == null ? "" : c.dose) +
             "</td><td>" + esc(s2.name || "") + "</td><td>" + esc(s2.dose == null ? "" : s2.dose) + "</td></tr>";
         }
-        var label = l ? "加藥（" + esc(l.feedType || l.name) +
+        var label = l ? "加藥（" + esc(l.feedType) +
           (l.batch ? "／批次" + esc(l.batch) : "") + "）" : "加藥";
         return '<tr class="med-head"><td colspan="4">' + label + "</td></tr>" +
           '<tr class="med-head"><td colspan="2">公司加</td><td colspan="2">自備加</td></tr>' + rows;
@@ -456,7 +454,7 @@
         farm: form.farm, barn: barn,
         stage: inferred.stage || stageOfBarn(barn),
         vendor: form.vendor, batch: l.batch, age: l.age,
-        feedName: l.name || l.feedType, spec: l.spec, qtyT: l.qtyT,
+        feedName: l.feedType, spec: l.spec, qtyT: l.qtyT,
         kg: Math.round(l.qtyT * 1000),
         amount: "", invoiceNo: "",
         medSummary: summary || l.medWeek, note: l.note,
@@ -474,8 +472,8 @@
       if (l.batch && !/^\d{4}$/.test(l.batch)) {
         return "批次請填四碼，例如 1225（產房料沒有批次可空白）";
       }
-      if (!(l.name || l.feedType) || !(l.qtyT > 0)) {
-        return "飼料明細每一列都要填品名／料別和數量";
+      if (!l.feedType || !(l.qtyT > 0)) {
+        return "飼料明細每一列都要填料別和數量";
       }
     }
     return "";
@@ -493,7 +491,7 @@
         var existing = JSON.parse(localStorage.getItem("ssbfarm_feed_records") || "[]");
         var dup = findDuplicates(records, existing);
         if (dup.length && !force) {
-          if (confirm("這筆好像存過了（同日期/場別/飼料廠/批次/品名/數量），確定要再存一次嗎？")) {
+          if (confirm("這筆好像存過了（同日期/場別/飼料廠/批次/料別/數量），確定要再存一次嗎？")) {
             return save(true);
           }
           return;
@@ -507,7 +505,7 @@
       }
       var data = await apiPost("saveFeedOrder", { records: records, force: !!force });
       if (data.duplicate && !force) {
-        if (confirm("這筆好像存過了（同日期/場別/飼料廠/批次/品名/數量），確定要再存一次嗎？")) {
+        if (confirm("這筆好像存過了（同日期/場別/飼料廠/批次/料別/數量），確定要再存一次嗎？")) {
           return save(true);
         }
         return;
@@ -559,7 +557,7 @@
         : '<p class="hint">這個月份還沒有記錄。</p>');
     $("feedRecordsList").innerHTML = records.length
       ? '<table class="records-table"><tr><th>到貨</th><th>場別/舍別</th><th>飼料廠</th>' +
-        "<th>批次/日齡</th><th>品名</th><th>數量</th><th>金額（補填）</th><th>發票/送貨單號</th><th></th></tr>" +
+        "<th>批次/日齡</th><th>料別</th><th>數量</th><th>金額（補填）</th><th>發票/送貨單號</th><th></th></tr>" +
         records.map(function (r) {
           return "<tr data-row=\"" + r.row + "\"><td>" + esc(r.deliveryDate) + "</td><td>" +
             esc(r.farm) + "／" + esc(r.barn) + "</td><td>" + esc(r.vendor) + "</td><td>" +
