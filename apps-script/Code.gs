@@ -43,6 +43,7 @@ function doGet(e) {
 function doPost(e) {
   try {
     var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (Array.isArray(body.events)) return jsonOutput_(lineWebhook_(body));
     var action = body.action || '';
     switch (action) {
       case 'submitOrder': return jsonOutput_(submitOrder_(body));
@@ -60,6 +61,7 @@ function doPost(e) {
       case 'updateFeedRecord': requireAdmin_(body.token); return jsonOutput_(updateFeedRecord_(body));
       case 'getWorkOrder': return jsonOutput_(getWorkOrder_(body));
       case 'signWorkOrder': return jsonOutput_(signWorkOrder_(body));
+      case 'lineStatus': requireAdmin_(body.token); return jsonOutput_(lineStatus_());
       default: return jsonOutput_({ ok: false, error: '未知的 action：' + action });
     }
   } catch (err) {
@@ -844,7 +846,8 @@ var SHEET_WORK_ORDERS = '維修工單';
 var WO_SIGN_FOLDER = '資優水電班簽名';
 var WO_HEADERS_REQUIRED = ['工單編號', '日期', '場別', '到達時間', '離開時間',
   '維修項目', '施工人員', '客戶簽名'];
-var WO_HEADERS_ADDED = ['簽名Token', '簽名時間', '狀態'];
+var WO_HEADERS_ADDED = ['簽名Token', '簽名時間', '狀態',
+  'LINE抵達通知', 'LINE離場通知'];
 
 function workOrderSpreadsheet_() {
   var id = PropertiesService.getScriptProperties().getProperty('WORKORDER_SPREADSHEET_ID');
@@ -902,7 +905,7 @@ function setupWorkOrder() {
       }
     });
   }
-  return 'setupWorkOrder 完成：簽名Token／簽名時間／狀態欄已就緒，' +
+  return 'setupWorkOrder 完成：簽名Token／簽名時間／狀態／LINE通知欄已就緒，' +
     '補了 ' + filled + ' 組 Token。請到 AppSheet Regenerate Structure。';
 }
 
@@ -968,7 +971,8 @@ function signFolder_() {
 }
 
 function signWorkOrder_(body) {
-  return withLock_(function () {
+  var notifyText = '';
+  var result = withLock_(function () {
     var found = findWorkOrder_(body.wo, body.token);
     var display = workOrderDisplay_(found);
     if (display.signed) {
@@ -999,9 +1003,286 @@ function signWorkOrder_(body) {
     if (col['狀態'] !== undefined) {
       sheet.getRange(r, col['狀態'] + 1).setValue('已簽');
     }
-    return {
-      ok: true,
-      signedAt: Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd HH:mm')
-    };
+    var signedAtText =
+      Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd HH:mm');
+    notifyText = lineSignedMessage_(display, signedAtText);
+    return { ok: true, signedAt: signedAtText };
   });
+  // LINE 通知在鎖外送出；通知失敗只記錄，不影響簽名結果
+  if (notifyText) notifyLineSafe_(notifyText);
+  return result;
+}
+
+// ---------- 資優水電班 LINE 通知 ----------
+// 三種通知：客戶簽名完成、抵達/離場打卡、每天 18:00 未簽工單提醒。
+// Token 與群組 ID 只放指令碼屬性，不寫進程式碼：
+//   LINE_CHANNEL_ACCESS_TOKEN = LINE Messaging API channel access token
+//   LINE_GROUP_ID             = 要通知的 LINE 群組 ID（C 開頭）
+// 第一次使用：設好上面兩個屬性後，執行一次 setupLineNotify() 並授權，
+// 再執行 testLineNotify() 確認群組收到測試訊息（步驟見 README）。
+// 打卡是 AppSheet 直接寫試算表，沒有 API 入口可攔，所以用 onChange 觸發
+// 加每 5 分鐘掃描一次：到達/離開時間有值且 LINE抵達通知/LINE離場通知
+// 欄還空白就推播，推播成功後把通知時間寫回該欄，每列每事件只通知一次。
+
+var LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
+
+function logLine_(msg) {
+  if (typeof Logger !== 'undefined') Logger.log(msg);
+}
+
+// 推播一則文字到 LINE 群組。未設定 token/群組時回 false（不丟錯）；
+// API 回非 200 時丟錯，讓呼叫端決定要不要記錄/重試。
+function linePush_(text) {
+  var groupId = PropertiesService.getScriptProperties().getProperty('LINE_GROUP_ID');
+  return linePushTo_(groupId, text);
+}
+
+function linePushTo_(groupId, text) {
+  var props = PropertiesService.getScriptProperties();
+  var token = props.getProperty('LINE_CHANNEL_ACCESS_TOKEN');
+  if (!token || !groupId) {
+    logLine_('LINE 通知未設定（缺 LINE_CHANNEL_ACCESS_TOKEN 或 LINE_GROUP_ID），略過推播');
+    return false;
+  }
+  var res = UrlFetchApp.fetch(LINE_PUSH_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + token },
+    payload: JSON.stringify({
+      to: groupId,
+      messages: [{ type: 'text', text: text }]
+    }),
+    muteHttpExceptions: true
+  });
+  var code = res.getResponseCode();
+  if (code !== 200) {
+    throw new Error('LINE 推播失敗（HTTP ' + code + '）：' +
+      String(res.getContentText() || '').slice(0, 300));
+  }
+  return true;
+}
+
+// 通知失敗只記錄、永不丟錯（簽名等主流程不能被通知拖垮）
+function notifyLineSafe_(text) {
+  try {
+    return linePush_(text);
+  } catch (err) {
+    logLine_('LINE 通知失敗：' + String(err && err.message || err));
+    return false;
+  }
+}
+
+// LINE webhook：機器人被加進群組/群組有人傳訊息時，LINE 會 POST events 到
+// /exec。擷取 source.groupId 存進指令碼屬性 LINE_GROUP_ID（與現值不同才寫），
+// 換群組不用手動查 ID。首次/變更時推播確認訊息（token 已設定才送）。
+// 注意：Apps Script 拿不到 LINE 簽章 header、無法驗證來源，所以只存 groupId、
+// 不做其他動作；確認訊息也只送到該群組本身。
+function lineWebhook_(body) {
+  var props = PropertiesService.getScriptProperties();
+  var seen = {};
+  (body.events || []).forEach(function (ev) {
+    var groupId = ev && ev.source && ev.source.groupId;
+    if (!groupId || seen[groupId]) return;
+    seen[groupId] = true;
+    if (props.getProperty('LINE_GROUP_ID') !== groupId) {
+      props.setProperty('LINE_GROUP_ID', groupId);
+      try {
+        linePushTo_(groupId, '✅ 資優水電班通知已連接\n之後簽名完成、抵達/離場打卡、未簽提醒都會通知到這個群組。');
+      } catch (err) {
+        logLine_('LINE 連接確認推播失敗：' + String(err && err.message || err));
+      }
+    }
+  });
+  return { ok: true };
+}
+
+// 管理者查 LINE 設定狀態（不回傳 token 本身）
+function lineStatus_() {
+  var props = PropertiesService.getScriptProperties();
+  var groupId = props.getProperty('LINE_GROUP_ID') || '';
+  return {
+    ok: true,
+    hasToken: !!props.getProperty('LINE_CHANNEL_ACCESS_TOKEN'),
+    hasGroupId: !!groupId,
+    groupIdMasked: groupId
+      ? groupId.slice(0, 5) + '…' + groupId.slice(-4) : ''
+  };
+}
+
+function lineSignedMessage_(display, signedAtText) {
+  var lines = ['✅ 客戶簽名完成'];
+  if (display.site) lines.push('場別：' + display.site);
+  if (display.date) lines.push('日期：' + display.date);
+  if (display.worker) lines.push('施工人員：' + display.worker);
+  if (display.items) lines.push('維修項目：' + display.items);
+  lines.push('簽名時間：' + signedAtText);
+  return lines.join('\n');
+}
+
+function lineCheckInMessage_(kind, info) {
+  var lines = [kind === 'arrive' ? '🕐 抵達打卡' : '🏁 離場打卡'];
+  if (info.site) lines.push('場別：' + info.site);
+  if (info.worker) lines.push('施工人員：' + info.worker);
+  var when = [info.date, info.time].filter(Boolean).join(' ');
+  if (when) lines.push((kind === 'arrive' ? '抵達時間：' : '離開時間：') + when);
+  if (kind === 'leave' && info.hours !== '' && info.hours != null) {
+    lines.push('工作時數：' + info.hours + ' 小時');
+  }
+  return lines.join('\n');
+}
+
+function lineUnsignedMessage_(list, todayText) {
+  if (!list.length) return '';
+  var lines = ['📋 未簽工單提醒（' + todayText + '）',
+    '共有 ' + list.length + ' 張工單還沒簽名：'];
+  list.slice(0, 20).forEach(function (wo) {
+    lines.push('・' + [wo.date, wo.site, wo.worker].filter(Boolean).join('／'));
+  });
+  if (list.length > 20) lines.push('…其餘 ' + (list.length - 20) + ' 張請開 App 查看');
+  return lines.join('\n');
+}
+
+// 讀維修工單全部列，回 {sheet, col, values}；缺必要欄位時丟錯
+function workOrderTable_() {
+  var sheet = workOrderSheet_();
+  var values = sheet.getDataRange().getValues();
+  var headers = (values[0] || []).map(function (h) { return String(h).trim(); });
+  var col = {};
+  headers.forEach(function (h, i) { col[h] = i; });
+  return { sheet: sheet, col: col, values: values };
+}
+
+function woRowInfo_(col, row) {
+  return {
+    id: woCellText_(row[col['工單編號']]),
+    date: woCellText_(row[col['日期']], 'yyyy-MM-dd'),
+    site: woCellText_(row[col['場別']]),
+    worker: woCellText_(row[col['施工人員']]),
+    arriveTime: woCellText_(row[col['到達時間']], 'HH:mm'),
+    leaveTime: woCellText_(row[col['離開時間']], 'HH:mm'),
+    hours: col['工作時數'] === undefined ? '' : woCellText_(row[col['工作時數']])
+  };
+}
+
+/**
+ * 打卡通知掃描：onChange 觸發與每 5 分鐘定時觸發都呼叫這支。
+ * 到達/離開時間已填、對應 LINE 通知欄還空白的列，推播後把通知時間
+ * 寫回該欄去重。推播失敗不寫欄位，下次掃描會重試。
+ */
+function workOrderSheetChanged(e) {
+  return withLock_(function () {
+    var table = workOrderTable_();
+    var col = table.col, sheet = table.sheet;
+    if (col['LINE抵達通知'] === undefined || col['LINE離場通知'] === undefined) {
+      logLine_('LINE 通知欄尚未建立，請先執行 setupLineNotify()');
+      return 'LINE 通知欄尚未建立';
+    }
+    var sent = 0;
+    for (var i = 1; i < table.values.length; i++) {
+      var row = table.values[i];
+      var info = woRowInfo_(col, row);
+      if (!info.id) continue;
+      var jobs = [
+        { kind: 'arrive', time: info.arriveTime, markCol: col['LINE抵達通知'] },
+        { kind: 'leave', time: info.leaveTime, markCol: col['LINE離場通知'] }
+      ];
+      jobs.forEach(function (job) {
+        if (!job.time) return;
+        if (String(row[job.markCol] || '').trim()) return; // 已通知過
+        var text = lineCheckInMessage_(job.kind, {
+          site: info.site, worker: info.worker, date: info.date,
+          time: job.time, hours: info.hours
+        });
+        if (notifyLineSafe_(text)) {
+          sheet.getRange(i + 1, job.markCol + 1).setValue(new Date());
+          row[job.markCol] = new Date();
+          sent++;
+        }
+      });
+    }
+    return '打卡通知掃描完成，送出 ' + sent + ' 則';
+  });
+}
+
+/**
+ * 每天 18:00 未簽工單提醒：狀態=待簽 且日期不晚於今天的工單彙總推播；
+ * 沒有未簽工單就不發訊息。
+ */
+function dailyUnsignedReminder() {
+  var table = workOrderTable_();
+  var col = table.col;
+  var todayText = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd');
+  var list = [];
+  for (var i = 1; i < table.values.length; i++) {
+    var row = table.values[i];
+    var info = woRowInfo_(col, row);
+    if (!info.id) continue;
+    var status = col['狀態'] === undefined ? '' :
+      String(row[col['狀態']] || '').trim();
+    var signed = !!String(row[col['客戶簽名']] || '').trim();
+    if (signed || status === '已簽') continue;
+    if (status !== '待簽' && status !== '') continue;
+    if (info.date && info.date > todayText) continue; // 未來日期的工單先不催
+    list.push(info);
+  }
+  list.sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+  if (!list.length) return '今天沒有未簽工單，不發提醒';
+  var ok = notifyLineSafe_(lineUnsignedMessage_(list, todayText));
+  return ok ? '未簽提醒已送出（' + list.length + ' 張）'
+    : '未簽提醒送出失敗（' + list.length + ' 張），請檢查 LINE 設定';
+}
+
+// 送一則測試訊息到群組，確認 token 與群組 ID 正確
+function testLineNotify() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('LINE_CHANNEL_ACCESS_TOKEN') ||
+      !props.getProperty('LINE_GROUP_ID')) {
+    throw new Error('尚未設定 LINE_CHANNEL_ACCESS_TOKEN / LINE_GROUP_ID ' +
+      '指令碼屬性，請先依 README 設定');
+  }
+  linePush_('🔔 資優水電班 LINE 通知測試\n看到這則訊息代表通知設定成功。');
+  return '測試訊息已送出，請到 LINE 群組確認';
+}
+
+/**
+ * LINE 通知第一次使用執行一次（可重複執行，不會重複建觸發器）：
+ * - 補 LINE抵達通知／LINE離場通知 欄（setupWorkOrder 一併處理）
+ * - 既有已打卡的工單先標記已通知，避免一啟用就補發一堆舊通知
+ * - 建立觸發器：試算表 onChange、每 5 分鐘掃描打卡、每天 18:00 未簽提醒
+ */
+function setupLineNotify() {
+  setupWorkOrder();
+  var table = workOrderTable_();
+  var col = table.col, sheet = table.sheet;
+  var now = new Date();
+  var baselined = 0;
+  for (var i = 1; i < table.values.length; i++) {
+    var row = table.values[i];
+    if (!woCellText_(row[col['工單編號']])) continue;
+    [['到達時間', 'LINE抵達通知'], ['離開時間', 'LINE離場通知']]
+      .forEach(function (pair) {
+        if (woCellText_(row[col[pair[0]]], 'HH:mm') &&
+            !String(row[col[pair[1]]] || '').trim()) {
+          sheet.getRange(i + 1, col[pair[1]] + 1).setValue(now);
+          baselined++;
+        }
+      });
+  }
+  // 先刪掉同名舊觸發器再重建，重複執行不會疊加
+  var handlers = ['workOrderSheetChanged', 'dailyUnsignedReminder'];
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    if (handlers.indexOf(trigger.getHandlerFunction()) !== -1) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+  ScriptApp.newTrigger('workOrderSheetChanged')
+    .forSpreadsheet(workOrderSpreadsheet_()).onChange().create();
+  ScriptApp.newTrigger('workOrderSheetChanged')
+    .timeBased().everyMinutes(5).create();
+  ScriptApp.newTrigger('dailyUnsignedReminder')
+    .timeBased().atHour(18).nearMinute(0).everyDays(1)
+    .inTimezone('Asia/Taipei').create();
+  return 'setupLineNotify 完成：通知欄就緒（既有打卡標記 ' + baselined +
+    ' 筆不補發），觸發器已建立（onChange＋每5分鐘掃描＋每天18:00未簽提醒）。' +
+    '接著執行 testLineNotify() 確認群組收到訊息。';
 }
